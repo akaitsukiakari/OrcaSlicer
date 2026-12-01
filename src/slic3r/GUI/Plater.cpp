@@ -21820,8 +21820,10 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         }
 
         config->set_bool("open_device_tab_post_upload", pDlg->switch_to_device_tab());
+        config->set("post_upload_tab", pDlg->switch_tab_target());
         // PrintHostUpload upload_data;
         upload_job.switch_to_device_tab    = pDlg->switch_to_device_tab();
+        upload_job.switch_tab_target       = pDlg->switch_tab_target();
         upload_job.upload_data.upload_path = pDlg->filename();
         upload_job.upload_data.post_action = pDlg->post_action();
         upload_job.upload_data.group       = pDlg->group();
