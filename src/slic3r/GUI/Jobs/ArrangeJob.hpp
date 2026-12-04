@@ -131,7 +131,12 @@ public:
     void finalize(bool canceled, std::exception_ptr &e) override;
 };
 
-std::optional<arrangement::ArrangePolygon> get_wipe_tower_arrangepoly(const Plater &);
+// The prime tower of the plate being sliced, to arrange around. A tower compacted by "No sparse
+// layers" comes grown by the clearance the objects in placed need from it, which is then recorded in
+// params; the inflation they will get counts towards it, so leave placed empty when they get none,
+// and the tower keeps the whole toolhead radius.
+std::optional<arrangement::ArrangePolygon> get_wipe_tower_arrangepoly(const Plater &, arrangement::ArrangeParams &params,
+                                                                      const arrangement::ArrangePolygons &placed = {});
 
 // Objects get packed around the prime tower, so a tower left mid-plate breaks up their rows.
 // Moves `tower`, as the arranger sees it on the plate-local `bed`, to the corner of the bed

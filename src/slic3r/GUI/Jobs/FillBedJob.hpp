@@ -16,8 +16,9 @@ class Plater;
 
 class FillBedJob : public Job
 {
-    // Objects being copied.
+    // Objects being copied, and the instance of each that the copies are made from.
     std::vector<int> m_object_idxs;
+    std::vector<int> m_instance_idxs;
 
     using ArrangePolygon  = arrangement::ArrangePolygon;
     using ArrangePolygons = arrangement::ArrangePolygons;

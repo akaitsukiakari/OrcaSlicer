@@ -23,7 +23,10 @@ enum class LoadStrategy
     AssembleParts = 256,
     // Open a project but keep the user's current printer and filament presets; only the process
     // preset is taken from the file. Read by the GUI loader, ignored by the 3MF reader.
-    KeepPrinterAndFilaments = 512,
+    KeepPrinterAndFilaments = 1024,
+    // One of Orca's own models, such as a calibration test, loads as written: the geometry-import choices and
+    // their dialogs are for a person's files, and a calibration reads values from its objects' names.
+    BundledModel = 512,
 
     Restore = 0x10000 | LoadModel | LoadConfig | LoadAuxiliary | Silence,
 };
