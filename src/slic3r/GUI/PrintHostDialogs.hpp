@@ -51,6 +51,8 @@ public:
     std::string group() const;
     std::string storage() const;
     bool switch_to_device_tab() const {return m_switch_to_device_tab;}
+    // Orca fork: PrintHostJob::SWITCH_TAB_DEVICE or SWITCH_TAB_BOOKMARKS.
+    const std::string& switch_tab_target() const { return m_switch_tab_target; }
 
     virtual void EndModal(int ret) override;
     virtual void init();
@@ -65,6 +67,9 @@ protected:
     wxString    m_preselected_storage;
     wxArrayString m_paths;
     bool m_switch_to_device_tab;
+    std::string m_switch_tab_target;
+
+    void add_switch_tab_row();
 
     boost::filesystem::path m_path;
     PrintHostPostUploadActions m_post_actions;

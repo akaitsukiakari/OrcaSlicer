@@ -109,6 +109,10 @@ struct PrintHostJob
     PrintHostUpload upload_data;
     std::unique_ptr<PrintHost> printhost;
     bool switch_to_device_tab{false};
+    // Orca fork: the tab switch_to_device_tab opens (the post_upload_tab app config value).
+    static constexpr const char* SWITCH_TAB_DEVICE    = "device";
+    static constexpr const char* SWITCH_TAB_BOOKMARKS = "bookmarks";
+    std::string switch_tab_target{SWITCH_TAB_DEVICE};
     bool cancelled = false;
 
     PrintHostJob() {}
@@ -117,6 +121,7 @@ struct PrintHostJob
         : upload_data(std::move(other.upload_data))
         , printhost(std::move(other.printhost))
         , switch_to_device_tab(other.switch_to_device_tab)
+        , switch_tab_target(std::move(other.switch_tab_target))
         , cancelled(other.cancelled)
     {}
 
@@ -130,6 +135,7 @@ struct PrintHostJob
         upload_data = std::move(other.upload_data);
         printhost   = std::move(other.printhost);
         switch_to_device_tab = other.switch_to_device_tab;
+        switch_tab_target    = std::move(other.switch_tab_target);
         cancelled = other.cancelled;
         return *this;
     }
