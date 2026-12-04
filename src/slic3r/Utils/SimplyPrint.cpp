@@ -123,7 +123,8 @@ static bool should_open_in_external_browser()
     }
 
     // Otherwise, if user choose to switch to device tab, then don't bother opening external browser
-    return !app.app_config->get_bool("open_device_tab_post_upload");
+    // Orca fork: switching to the Bookmarks tab instead still opens it.
+    return !app.app_config->get_bool("open_device_tab_post_upload") || app.app_config->get("post_upload_tab") == PrintHostJob::SWITCH_TAB_BOOKMARKS;
 }
 
 SimplyPrint::SimplyPrint(DynamicPrintConfig* config)

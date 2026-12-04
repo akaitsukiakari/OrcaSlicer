@@ -109,6 +109,10 @@ struct PrintHostJob
     PrintHostUpload upload_data;
     std::unique_ptr<PrintHost> printhost;
     bool switch_to_device_tab{false};
+    // Orca fork: the tab switch_to_device_tab opens (the post_upload_tab app config value).
+    static constexpr const char* SWITCH_TAB_DEVICE    = "device";
+    static constexpr const char* SWITCH_TAB_BOOKMARKS = "bookmarks";
+    std::string switch_tab_target{SWITCH_TAB_DEVICE};
     bool cancelled = false;
 
     PrintHostJob() {}
@@ -117,6 +121,7 @@ struct PrintHostJob
         : upload_data(std::move(other.upload_data))
         , printhost(std::move(other.printhost))
         , switch_to_device_tab(other.switch_to_device_tab)
+        , switch_tab_target(std::move(other.switch_tab_target))
         , cancelled(other.cancelled)
     {}
 
@@ -130,6 +135,7 @@ struct PrintHostJob
         upload_data = std::move(other.upload_data);
         printhost   = std::move(other.printhost);
         switch_to_device_tab = other.switch_to_device_tab;
+        switch_tab_target    = std::move(other.switch_tab_target);
         cancelled = other.cancelled;
         return *this;
     }
@@ -158,6 +164,10 @@ public:
     // Uploads the job, firing UploadStarted and a matching UploadFinished. An exception thrown by
     // the upload is reported through error_fn and makes the upload fail.
     static bool upload_job(PrintHostJob &job, PrintHost::ProgressFn progress_fn, PrintHost::ErrorFn error_fn, PrintHost::InfoFn info_fn);
+
+    // The percentage a job's row shows while its bytes go out. It stops at 99: the host may still refuse the
+    // file once the last byte is sent, so only an upload() that returned success completes the row.
+    static int sent_percent(const Http::Progress &progress);
 
 private:
     struct priv;
