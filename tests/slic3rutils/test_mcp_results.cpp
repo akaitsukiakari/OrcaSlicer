@@ -2378,7 +2378,8 @@ TEST_CASE("a widget in a popup belongs to the window the popup opened from, whic
 TEST_CASE("a plate icon name maps to its picking action and back", "[Mcp]")
 {
     const std::vector<std::string> names{"plate", "delete", "orient", "arrange", "lock",
-                                         "settings", "name", "move_to_front", "filament_map", "imex_mode"};
+                                         "settings", "name", "move_to_front", "filament_map", "imex_mode",
+                                         "notes", "summary"};
     REQUIRE(int(names.size()) == kPlateIconCount);
     for (int action = 0; action < kPlateIconCount; ++action) {
         CAPTURE(action);

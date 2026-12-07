@@ -84,8 +84,9 @@ bool row_matches(const std::vector<std::string>& path, const std::vector<std::st
 
 // A plate's icons in the Prepare view, by the picking action PartPlate gives each: "plate" (0, the
 // plate itself), "delete", "orient", "arrange", "lock", "settings", "name", "move_to_front",
-// "filament_map", "imex_mode". The bed picking id of plate p's icon a is p * kPlateIconCount + a.
-constexpr int kPlateIconCount = 10;
+// "filament_map", "imex_mode", and the fork's "notes" and "summary". The bed picking id of plate p's
+// icon a is p * kPlateIconCount + a.
+constexpr int kPlateIconCount = 12;
 // The action an icon name stands for, or -1.
 int plate_icon_action(const std::string& name);
 // The name of an action, or "" outside 0..kPlateIconCount-1.
