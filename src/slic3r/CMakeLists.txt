@@ -1076,6 +1076,14 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/GeneratedConfig.hpp.in
                ${CMAKE_CURRENT_BINARY_DIR}/GeneratedConfig.hpp
                @ONLY)
 
+# Orca fork: under cl, libslic3r_gui.lib grew past the 4 GB a static library can hold (LNK1248), so the
+# MCP server's sources build into a library of their own there. clang-cl and other compilers keep one library.
+if (MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(_gui_mcp_sources ${SLIC3R_GUI_SOURCES})
+    list(FILTER _gui_mcp_sources INCLUDE REGEX "^GUI/Mcp/.*\\.cpp$")
+    list(REMOVE_ITEM SLIC3R_GUI_SOURCES ${_gui_mcp_sources})
+endif ()
+
 if (WIN32)
     add_library(libslic3r_gui STATIC
         ${SLIC3R_GUI_SOURCES}
@@ -1241,6 +1249,19 @@ endif ()
 
 # Add a definition so that we can tell we are compiling slic3r.
 target_compile_definitions(libslic3r_gui PRIVATE SLIC3R_CURRENTLY_COMPILING_GUI_MODULE)
+
+# Orca fork: the split-off MCP sources (see above) build with libslic3r_gui's own settings, without the
+# precompiled header (whose .pch path is per directory). Static libraries may depend on each other in a cycle.
+if (_gui_mcp_sources)
+    add_library(libslic3r_gui_mcp STATIC ${_gui_mcp_sources})
+    target_include_directories(libslic3r_gui_mcp PRIVATE $<TARGET_PROPERTY:libslic3r_gui,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(libslic3r_gui_mcp PRIVATE $<TARGET_PROPERTY:libslic3r_gui,COMPILE_DEFINITIONS>)
+    target_compile_options(libslic3r_gui_mcp PRIVATE $<TARGET_PROPERTY:libslic3r_gui,COMPILE_OPTIONS> "/FIslic3r/win_platform.hpp")
+    target_link_libraries(libslic3r_gui_mcp libslic3r_gui)
+    target_link_libraries(libslic3r_gui libslic3r_gui_mcp)
+    add_dependencies(libslic3r_gui_mcp git_commit_hash_header)
+    source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${_gui_mcp_sources})
+endif ()
 
 if (ORCA_BUILD_PYTHON_STUBGEN_MODULE)
     add_library(orca_stubgen MODULE
