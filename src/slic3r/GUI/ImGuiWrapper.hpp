@@ -426,6 +426,22 @@ public:
                                    const std::vector<wxColour> &ramp);
 
     /// <summary>
+    /// Fill a rect with a filament's colours in the layout the sidebar swatches use: one colour
+    /// fills it, two or three sit side by side, four take a quadrant each, and a gradient filament
+    /// or one with more than four colours fades west to east through evenly spaced stops.
+    /// </summary>
+    /// <param name="draw_list">Define where to draw it</param>
+    /// <param name="top_left">Upper left corner of the rect</param>
+    /// <param name="bottom_right">Lower right corner of the rect</param>
+    /// <param name="colors">Filament colours in order</param>
+    /// <param name="gradient">Fade through the colours instead of splitting the rect</param>
+    static void draw_filament_swatch(ImDrawList *                  draw_list,
+                                     const ImVec2 &                top_left,
+                                     const ImVec2 &                bottom_right,
+                                     const std::vector<ColorRGBA> &colors,
+                                     bool                          gradient);
+
+    /// <summary>
     /// Check that font ranges contain all chars in string
     /// (rendered Unicodes are stored in GlyphRanges)
     /// </summary>

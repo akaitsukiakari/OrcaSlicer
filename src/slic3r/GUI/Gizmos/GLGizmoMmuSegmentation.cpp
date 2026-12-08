@@ -47,6 +47,7 @@
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Selection.hpp"
 #include "slic3r/GUI/GUI_Utils.hpp"
+#include "libslic3r/Utils.hpp"
 
 namespace Slic3r::GUI {
 
@@ -107,6 +108,23 @@ static std::vector<int> get_extruder_id_for_volumes(const ModelObject &model_obj
     return extruders_idx;
 }
 
+std::vector<GLGizmoMmuSegmentation::FilamentSwatch> GLGizmoMmuSegmentation::load_filament_swatches()
+{
+    const Plater*                  plater = wxGetApp().plater();
+    const std::vector<std::string> packs  = plater->get_filament_colors_render_info();
+    const std::vector<std::string> types  = plater->get_filament_color_render_type();
+
+    std::vector<FilamentSwatch> swatches(packs.size());
+    for (size_t i = 0; i < packs.size(); ++i) {
+        for (const std::string &hex : split_string(packs[i], ' '))
+            if (ColorRGBA color; decode_color(hex, color))
+                swatches[i].colors.push_back(color);
+        // Filament colour type 0 is a gradient, as in get_extruder_color_icons().
+        swatches[i].gradient = i < types.size() && types[i] == "0";
+    }
+    return swatches;
+}
+
 void GLGizmoMmuSegmentation::init_extruders_data()
 {
     m_extruders_colors      = wxGetApp().plater()->get_extruders_colors();
@@ -114,6 +132,8 @@ void GLGizmoMmuSegmentation::init_extruders_data()
 
     m_gradient_ramps = wxGetApp().plater()->get_filament_gradient_ramps();
     m_gradient_ramps.resize(m_extruders_colors.size());
+
+    m_filament_swatches = load_filament_swatches();
 
     // keep remap table consistent with current extruder count
     m_extruder_remap.resize(m_extruders_colors.size());
@@ -232,7 +252,7 @@ void GLGizmoMmuSegmentation::data_changed(bool is_serializing)
         // Reinitialize triangle selectors because of change of extruder count need also change the size of GLIndexedVertexArray
         if (prev_extruders_count != wxGetApp().filaments_cnt())
             this->init_model_triangle_selectors();
-    } else if (wxGetApp().plater()->get_extruders_colors() != m_extruders_colors) {
+    } else if (wxGetApp().plater()->get_extruders_colors() != m_extruders_colors || load_filament_swatches() != m_filament_swatches) {
         this->init_extruders_data();
         this->update_triangle_selectors_colors();
     }
@@ -341,6 +361,7 @@ bool GLGizmoMmuSegmentation::draw_color_button(int idx, const char* id_str, cons
 {
     // Inset of the frame stroked below, which is what trims the swatch down to its visible shape.
     const float frame_inset = 1.5f;
+    const float frame_width = 4.f;
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     std::string label_id  = std::to_string(idx) + id_str + std::to_string(idx);
@@ -350,10 +371,19 @@ bool GLGizmoMmuSegmentation::draw_color_button(int idx, const char* id_str, cons
     ImU32       br_color  = ImGui::ColorConvertFloat4ToU32(active ? ImGuiWrapper::COL_ORCA : m_is_dark_mode ? ImVec4(.35f, .35f, .35f, 1) : ImVec4(.85f, .85f, .85f, 1));
     // Every caller labels the button with the 1 based slot number, so idx - 1 picks out the slot's fade.
     const std::vector<wxColour>* gradient = gradient_of(idx - 1);
+    const FilamentSwatch*        swatch   = gradient ? nullptr : multi_color_swatch_of(idx - 1);
+    auto luminance = [](const ColorRGBA& c) { return 0.299f * c.r() + 0.587f * c.g() + 0.114f * c.b(); }; // matching values used by wxWidgets with clr.GetLuminance()
     // The centered slot number sits at the swatch's mid height, so take its contrast from the colour
-    // printed there rather than from the slot's blended color.
-    bool dark_tone = gradient ? (*gradient)[gradient->size() / 2].GetLuminance() < 0.51 :
-                                (0.299f * color.r() + 0.587f * color.g() + 0.114f * color.b()) < 0.51f; // matching values used by wxWidgets with clr.GetLuminance() < 0.51
+    // printed there rather than from the slot's blended color. On a multi-colour swatch it sits
+    // where the colours meet, so it takes its contrast from their average.
+    float tone = luminance(color);
+    if (swatch) {
+        tone = 0.f;
+        for (const ColorRGBA& c : swatch->colors)
+            tone += luminance(c);
+        tone /= float(swatch->colors.size());
+    }
+    bool dark_tone = gradient ? (*gradient)[gradient->size() / 2].GetLuminance() < 0.51 : tone < 0.51f;
 
     // Paint a gradient mixed filament's fade before the button and keep the button transparent, so
     // the slot number and the frame below stay on top of it. The bands cannot round their corners,
@@ -362,6 +392,14 @@ bool GLGizmoMmuSegmentation::draw_color_button(int idx, const char* id_str, cons
         ImGuiWrapper::draw_gradient_ramp(draw_list, {pos.x + frame_inset * scale, pos.y + frame_inset * scale},
                                          {pos.x + size.x - frame_inset * scale, pos.y + size.y - frame_inset * scale}, *gradient);
         color_vec.w = 0.f; // let the fade show through
+    } else if (swatch) {
+        // A multi-colour filament is painted the same way, in its sidebar swatch's layout. Its colours
+        // fill only what the frame leaves visible, so side by side bands keep equal widths on screen.
+        const float colors_inset = frame_inset + frame_width / 2.f;
+        ImGuiWrapper::draw_filament_swatch(draw_list, {pos.x + colors_inset * scale, pos.y + colors_inset * scale},
+                                           {pos.x + size.x - colors_inset * scale, pos.y + size.y - colors_inset * scale},
+                                           swatch->colors, swatch->gradient);
+        color_vec.w = 0.f; // let the colours show through
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
@@ -378,7 +416,7 @@ bool GLGizmoMmuSegmentation::draw_color_button(int idx, const char* id_str, cons
     auto drawBorder = [&](float d, float r, float t, ImU32 col) {
         draw_list->AddRect({pos.x + d * scale, pos.y + d * scale}, {pos.x + size.x - d * scale , pos.y + size.y - d * scale}, col, r * scale, 0, t * scale);
     };
-    drawBorder(frame_inset, 3.f, 4.f, ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg)));
+    drawBorder(frame_inset, 3.f, frame_width, ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg)));
     if(active)
         drawBorder(.5f, 4.f , 2.f, br_color);
     else
@@ -776,7 +814,8 @@ void GLGizmoMmuSegmentation::update_from_model_object(bool first_update)
     // Extruder colors need to be reloaded before calling init_model_triangle_selectors to render painted triangles
     // using colors from loaded 3MF and not from printer profile in Slicer.
     if (int prev_extruders_count = int(m_extruders_colors.size());
-        prev_extruders_count != wxGetApp().filaments_cnt() || wxGetApp().plater()->get_extruders_colors() != m_extruders_colors)
+        prev_extruders_count != wxGetApp().filaments_cnt() || wxGetApp().plater()->get_extruders_colors() != m_extruders_colors ||
+        load_filament_swatches() != m_filament_swatches)
         this->init_extruders_data();
 
     this->init_model_triangle_selectors();

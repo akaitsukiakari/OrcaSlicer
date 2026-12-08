@@ -23,10 +23,12 @@
 
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/KeyChord.hpp"
+#include "libslic3r/Color.hpp"
 
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -781,4 +783,117 @@ TEST_CASE("a multi switch is one item to the layout, as large as its track", "[I
     CHECK_THAT(item_max.x, WithinAbs(last[0].x + last[0].w + gap, 0.01));
     CHECK_THAT(item_max.y, WithinAbs(last[0].y + last[0].h + gap, 0.01));
     CHECK(next.y >= item_max.y);
+}
+
+namespace {
+
+// One quad a filament swatch fills: its corners and the colour at each corner.
+struct SwatchQuad
+{
+    ImVec2 min, max;
+    ImU32  top_left, top_right, bottom_right, bottom_left;
+};
+
+const ImVec2 swatch_min = {10.f, 20.f}, swatch_max = {130.f, 80.f};
+
+const std::vector<Slic3r::ColorRGBA> swatch_palette = {
+    {0.9f, 0.7f, 0.1f, 1.f}, {0.9f, 0.2f, 0.5f, 1.f}, {0.1f, 0.3f, 0.9f, 1.f}, {0.1f, 0.8f, 0.3f, 1.f}, {1.f, 1.f, 1.f, 1.f}};
+
+std::vector<Slic3r::ColorRGBA> first_colors(size_t count) { return {swatch_palette.begin(), swatch_palette.begin() + count}; }
+
+struct DrawnSwatch
+{
+    std::vector<SwatchQuad> quads;
+    std::vector<ImU32>      colors; // the colours passed in, as ImGui draws them
+};
+
+// The quads draw_filament_swatch() adds, read back from the draw list. Each quad is four vertices,
+// top left first and clockwise. The expected colours are converted inside the frame, because the
+// conversion reads ImGui's style.
+DrawnSwatch draw_swatch(const std::vector<Slic3r::ColorRGBA>& colors, bool gradient)
+{
+    ImGuiFrames f;
+    DrawnSwatch drawn;
+    f.frame([&] {
+        for (const Slic3r::ColorRGBA& color : colors)
+            drawn.colors.push_back(ImGuiWrapper::to_ImU32(color));
+        ImGui::Begin("window");
+        ImDrawList* list  = ImGui::GetWindowDrawList();
+        const int   first = list->VtxBuffer.Size;
+        ImGuiWrapper::draw_filament_swatch(list, swatch_min, swatch_max, colors, gradient);
+        for (int i = first; i + 3 < list->VtxBuffer.Size; i += 4) {
+            const ImDrawVert* v = &list->VtxBuffer[i];
+            drawn.quads.push_back({v[0].pos, v[2].pos, v[0].col, v[1].col, v[2].col, v[3].col});
+        }
+        ImGui::End();
+    });
+    return drawn;
+}
+
+void check_spans_height(const SwatchQuad& quad)
+{
+    CHECK_THAT(quad.min.y, WithinAbs(swatch_min.y, 0.001));
+    CHECK_THAT(quad.max.y, WithinAbs(swatch_max.y, 0.001));
+}
+
+} // namespace
+
+TEST_CASE("a filament swatch fills its rect with a single colour, even one marked as a gradient", "[ImGuiWrapper]")
+{
+    const bool gradient = GENERATE(false, true);
+    const auto [quads, colors] = draw_swatch(first_colors(1), gradient);
+    REQUIRE(quads.size() == 1);
+    CHECK_THAT(quads[0].min.x, WithinAbs(swatch_min.x, 0.001));
+    CHECK_THAT(quads[0].max.x, WithinAbs(swatch_max.x, 0.001));
+    check_spans_height(quads[0]);
+    CHECK(quads[0].top_left == colors[0]);
+    CHECK(quads[0].bottom_right == colors[0]);
+}
+
+TEST_CASE("a filament swatch splits two or three colours into equal side by side bands in order", "[ImGuiWrapper]")
+{
+    const size_t count = GENERATE(2u, 3u);
+    const auto [quads, colors] = draw_swatch(first_colors(count), false);
+    REQUIRE(quads.size() == count);
+    const float band = (swatch_max.x - swatch_min.x) / count;
+    for (size_t i = 0; i < count; ++i) {
+        CHECK_THAT(quads[i].min.x, WithinAbs(swatch_min.x + i * band, 0.001));
+        CHECK_THAT(quads[i].max.x, WithinAbs(swatch_min.x + (i + 1) * band, 0.001));
+        check_spans_height(quads[i]);
+        CHECK(quads[i].top_left == colors[i]);
+        CHECK(quads[i].bottom_right == colors[i]);
+    }
+}
+
+TEST_CASE("a filament swatch gives each of four colours a quadrant in reading order", "[ImGuiWrapper]")
+{
+    const auto [quads, colors] = draw_swatch(first_colors(4), false);
+    REQUIRE(quads.size() == 4);
+    const ImVec2 mid = {(swatch_min.x + swatch_max.x) / 2.f, (swatch_min.y + swatch_max.y) / 2.f};
+    const ImVec2 expected_min[4] = {swatch_min, {mid.x, swatch_min.y}, {swatch_min.x, mid.y}, mid};
+    for (size_t i = 0; i < 4; ++i) {
+        CHECK_THAT(quads[i].min.x, WithinAbs(expected_min[i].x, 0.001));
+        CHECK_THAT(quads[i].min.y, WithinAbs(expected_min[i].y, 0.001));
+        CHECK_THAT(quads[i].max.x - quads[i].min.x, WithinAbs(mid.x - swatch_min.x, 0.001));
+        CHECK_THAT(quads[i].max.y - quads[i].min.y, WithinAbs(mid.y - swatch_min.y, 0.001));
+        CHECK(quads[i].top_left == colors[i]);
+    }
+}
+
+TEST_CASE("a gradient filament swatch, or one of more than four colours, fades through evenly spaced stops", "[ImGuiWrapper]")
+{
+    // A gradient of three colours, and five colours not marked as a gradient.
+    const auto [count, gradient] = GENERATE(std::make_pair(size_t(3), true), std::make_pair(size_t(5), false));
+    const auto [quads, colors] = draw_swatch(first_colors(count), gradient);
+    REQUIRE(quads.size() == count - 1);
+    const float step = (swatch_max.x - swatch_min.x) / (count - 1);
+    for (size_t i = 0; i + 1 < count; ++i) {
+        CHECK_THAT(quads[i].min.x, WithinAbs(swatch_min.x + i * step, 0.001));
+        CHECK_THAT(quads[i].max.x, WithinAbs(swatch_min.x + (i + 1) * step, 0.001));
+        check_spans_height(quads[i]);
+        CHECK(quads[i].top_left == colors[i]);
+        CHECK(quads[i].bottom_left == colors[i]);
+        CHECK(quads[i].top_right == colors[i + 1]);
+        CHECK(quads[i].bottom_right == colors[i + 1]);
+    }
 }
