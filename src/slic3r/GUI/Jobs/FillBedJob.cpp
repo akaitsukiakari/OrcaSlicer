@@ -43,6 +43,7 @@ void FillBedJob::prepare()
     PartPlateList& plate_list = m_plater->get_partplate_list();
 
     m_object_idxs.clear();
+    m_instance_idxs.clear();
     m_moved_wipe_tower.reset();
     m_locked.clear();
     m_selected.clear();
@@ -73,6 +74,7 @@ void FillBedJob::prepare()
             continue;
         const int inst_idx = inst_idxs.empty() ? 0 : std::clamp(*inst_idxs.begin(), 0, inst_cnt - 1);
         m_object_idxs.push_back(obj_idx);
+        m_instance_idxs.push_back(inst_idx);
         templates.push_back({obj_idx, inst_idx, {}, {}});
     }
     if (templates.empty())
@@ -148,7 +150,7 @@ void FillBedJob::prepare()
 
     m_bedpts = get_bed_shape(*m_plater->config());
 
-    if (auto wt = get_wipe_tower_arrangepoly(*m_plater)) {
+    if (auto wt = get_wipe_tower_arrangepoly(*m_plater, params, m_selected)) {
         if (m_plater->canvas3D()->get_arrange_settings().move_wipe_tower_to_corner) {
             // The grid fill leaves the existing instances where they are, so the tower keeps
             // clear of them too.
@@ -328,6 +330,8 @@ void FillBedJob::process(Ctl &ctl)
             if (cell_index < empty_cells.size()) {
                 item.translation = scaled<coord_t>(empty_cells[cell_index++]);
                 item.bed_idx = 0;
+                // numbers the copy in its object name
+                item.itemid = static_cast<int>(cell_index);
             } else {
                 item.bed_idx = arrangement::UNARRANGED;
             }
@@ -408,7 +412,7 @@ void FillBedJob::finalize(bool canceled, std::exception_ptr &eptr)
         bool scene_updated = false;
         for (size_t i = 0; m_instances && i < m_object_idxs.size(); ++i) {
             const size_t inst_cnt = inst_cnts[i];
-            const ModelObject* obj = m_plater->model().objects[m_object_idxs[i]];
+            ModelObject* obj = m_plater->model().objects[m_object_idxs[i]];
             const size_t new_instance_count = obj->instances.size() - inst_cnt;
             if (new_instance_count == 0)
                 continue;
@@ -417,6 +421,8 @@ void FillBedJob::finalize(bool canceled, std::exception_ptr &eptr)
             // without asking once per copy, as the objects Fill bed with copies adds do.
             for (size_t j = inst_cnt; j < obj->instances.size(); ++j)
                 plate_list.notify_instance_update(m_object_idxs[i], int(j), true);
+            // ORCA: Place the copies in the assembly view, otherwise they all sit on their source.
+            m_plater->model().set_assembly_pos_of_copies(obj, size_t(m_instance_idxs[i]), inst_cnt);
             // Match the normal add-instance flow: update the scene before the
             // object tree starts referring to the newly created instances.
             if (!scene_updated) {

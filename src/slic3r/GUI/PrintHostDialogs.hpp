@@ -5,9 +5,11 @@
 #include <map>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+#include <boost/cstdint.hpp>
 #include <boost/filesystem/path.hpp>
 
 #include <wx/colour.h>
@@ -51,6 +53,8 @@ public:
     std::string group() const;
     std::string storage() const;
     bool switch_to_device_tab() const {return m_switch_to_device_tab;}
+    // Orca fork: PrintHostJob::SWITCH_TAB_DEVICE or SWITCH_TAB_BOOKMARKS.
+    const std::string& switch_tab_target() const { return m_switch_tab_target; }
 
     virtual void EndModal(int ret) override;
     virtual void init();
@@ -65,6 +69,9 @@ protected:
     wxString    m_preselected_storage;
     wxArrayString m_paths;
     bool m_switch_to_device_tab;
+    std::string m_switch_tab_target;
+
+    void add_switch_tab_row();
 
     boost::filesystem::path m_path;
     PrintHostPostUploadActions m_post_actions;
@@ -94,8 +101,22 @@ public:
 
     PrintHostQueueDialog(wxWindow *parent);
 
-    void append_job(const PrintHostJob &job);
+    // Adds the row and notification of a job sent to `host` as `upload_path`; `size` is the source file's size in
+    // bytes, if it could be read. UI thread.
+    void append_job(const std::string &host, const boost::filesystem::path &upload_path, std::optional<boost::uintmax_t> size);
     void get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret);
+
+    // A row as the list shows it, for readers outside the dialog (MCP's get_state.uploads).
+    struct JobInfo
+    {
+        std::string state; // queued, uploading, error, cancelling, cancelled or completed
+        int         progress = 0;
+        std::string host;
+        std::string filename;
+        std::string error;
+    };
+    size_t  job_count() const;
+    JobInfo job_info(size_t row) const;
 
     virtual bool Show(bool show = true) override
     {
@@ -293,6 +314,7 @@ private:
     ::CheckBox*                      m_checkbox_leveling {nullptr};
     ::CheckBox*                      m_checkbox_timelapse {nullptr};
     ::CheckBox*                      m_checkbox_ifs {nullptr};
+    bool                             m_flow_calibration {false};
     bool                             m_leveling_before_print {true};
     bool                             m_time_lapse_video {false};
     bool                             m_use_material_station {false};
