@@ -250,7 +250,7 @@ Each step is a `widget_click` on `{plate_icon, plate}` unless it says otherwise.
 
 | # | Step | Plates after | Also checked |
 |---|---|---|---|
-| 1 | `widget_list {query: "plate_icon"}` | `"" 0 *` | plate 0 shows exactly the icons `plate`, `delete`, `orient`, `arrange`, `lock`, `settings`, `name` and `move_to_front`: the app draws the delete and move-to-front icons on every plate, a lone plate too |
+| 1 | `widget_list {query: "plate_icon"}` | `"" 0 *` | plate 0 shows exactly the icons `plate`, `delete`, `orient`, `arrange`, `lock`, `settings`, `name`, `move_to_front`, `notes` and `summary`: the app draws the delete, move-to-front, notes and summary icons on every plate, a lone plate too |
 | 2 | `lock` on plate 0 | `"" 0 * L` | |
 | 3 | `lock` on plate 0 | `"" 0 *` | |
 | 4 | `settings` on plate 0, answered Cancel | `"" 0 *` | the dialog is titled Plate Settings; plate 0's settings are the project's afterwards |

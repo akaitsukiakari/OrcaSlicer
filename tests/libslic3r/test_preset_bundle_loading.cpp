@@ -3303,6 +3303,8 @@ TEST_CASE("Keeping the printer and filaments imports only the project's process"
     Preset::normalize(config);
 
     PresetBundle bundle;
+    // Seed the filament list as the app always has one; the load below would otherwise seed it.
+    bundle.update_multi_material_filament_presets();
     const std::string              printer_name     = bundle.printers.get_edited_preset().name;
     const size_t                   printers_size    = bundle.printers.size();
     const size_t                   filaments_size   = bundle.filaments.size();

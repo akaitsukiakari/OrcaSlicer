@@ -512,7 +512,7 @@ class GizmosTest:
         self.start(s)
         self.filament_slots(2)
         self.cube([100, 100])
-        self.run("settings_set", target="object", object=0, values={"enable_support": True})
+        self.run("settings_set", target="object", object=0, values={"enable_support": True, "support_type": "normal(manual)"})
         self.camera("iso")
         objs = self.one(f"{s} 0", [100, 100, 10], size=[20, 20, 20])
         if objs:

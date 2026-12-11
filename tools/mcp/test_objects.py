@@ -560,7 +560,8 @@ class Plates(Part):
                 if m:
                     shown.add("plate" if "name=plate" in line else m.group(1))
         self.t.equal(f"{s} 1: the icons plate 0 shows", shown,
-                     {"plate", "delete", "orient", "arrange", "lock", "settings", "name", "move_to_front"})
+                     {"plate", "delete", "orient", "arrange", "lock", "settings", "name", "move_to_front", "notes",
+                      "summary"})
         if self.t.failed and self.t.failed[-1].startswith(f"{s} 1"):
             print(listing)
         self.plates_are(f"{s} 1", '"" 0 *')

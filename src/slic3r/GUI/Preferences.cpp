@@ -2462,10 +2462,7 @@ void PreferencesDialog::add_rows_after(wxFlexGridSizer* g_sizer, const Ops::Pref
             edit_spoolman_links(this);
         });
         g_sizer->Add(item_spoolman_links);
-
-        auto item_spoolman_picker  = create_item_checkbox(_L("Choose filament colors from Spoolman"), _L("Clicking the color of a filament in the sidebar lists the Spoolman spools. Choosing one selects the preset linked to its filament and takes its color, cost and density."), Spoolman::PICKER_KEY);
-        g_sizer->Add(item_spoolman_picker);
-
+    } else if (p.key == Spoolman::PICKER_KEY) {
         //// ONLINE > Cloud Providers
         g_sizer->Add(create_item_title(_L("Cloud Providers")), 1, wxEXPAND);
 

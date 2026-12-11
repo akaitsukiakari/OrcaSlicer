@@ -159,8 +159,9 @@ A 20 × 20 × 40 mm box P at (100, 100), standing, selected, the camera at `iso`
 **Scenario: painting and texture layers**
 
 A 20 mm cube at (100, 100) with two filament slots (`filament_delete` until refused, then `add_slot()` with
-`SLOT_COLOURS[1]`, `#00C1AE`) and support switched on for it (`settings_set {target: "object", object: 0, values:
-{enable_support: true}}`), so painted enforcers raise no warning that could cover the panel. It is selected, the
+`SLOT_COLOURS[1]`, `#00C1AE`) and support switched on for it with a manual support type (`settings_set {target: "object", object: 0, values:
+{enable_support: true, support_type: "normal(manual)"}}`), so painted enforcers raise no warning that could cover the
+panel: with support off, or an auto support type, they do. It is selected, the
 camera at `iso` and fitted to it. Rows 1 to 16 paint it with the painting gizmos, and rows 17 to 27 give the same
 part texture layers, so that one saved project, row 28, keeps both. Part 0's `painted` is written as `supports e/b`
 (enforcers/blockers), `seam e/b`, `fuzzy n` and `mmu {slot: n}`; `>0` is a count a brush stroke gives, which the app
