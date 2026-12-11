@@ -24,6 +24,7 @@
 #include "MainFrame.hpp"
 #include "MsgDialog.hpp"
 #include "Tab.hpp"
+#include "format.hpp"
 #include "Widgets/DialogButtons.hpp"
 #include "Widgets/Label.hpp"
 #include "Widgets/RadioGroup.hpp"
