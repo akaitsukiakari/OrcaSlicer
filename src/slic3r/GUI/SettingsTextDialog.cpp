@@ -198,7 +198,14 @@ void SettingsTextDialog::update_export_text()
     } else if (scope == 1) {
         // The settings the tab marks as modified (orange, with a revert arrow): edits not yet saved to the preset.
         header.push_back("Unsaved changes to: " + presets.get_selected_preset().name);
-        keys = presets.current_dirty_options(true);
+        // The deep compare names a changed slot of a per-extruder / per-variant vector as "key#index" (how the
+        // tab marks it); export the whole option once instead, since "key#index" is not a config key.
+        for (std::string key : presets.current_dirty_options(true)) {
+            if (const size_t hash = key.find('#'); hash != std::string::npos)
+                key.erase(hash);
+            if (std::find(keys.begin(), keys.end(), key) == keys.end())
+                keys.push_back(std::move(key));
+        }
     } else {
         keys = edited.config.keys();
     }
