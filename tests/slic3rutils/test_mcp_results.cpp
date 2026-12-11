@@ -2401,7 +2401,7 @@ TEST_CASE("a bed picking id decodes to its plate and icon", "[Mcp]")
 {
     CHECK(plate_icon_of(0) == std::pair<int, int>{0, 0});
     CHECK(plate_icon_of(4) == std::pair<int, int>{0, plate_icon_action("lock")});
-    CHECK(plate_icon_of(23) == std::pair<int, int>{2, plate_icon_action("arrange")});
+    CHECK(plate_icon_of(2 * int(PartPlate::GRABBER_COUNT) + plate_icon_action("arrange")) == std::pair<int, int>{2, plate_icon_action("arrange")});
     // What PartPlate::picking_id_component() registers, as the scene raycaster hands it back.
     SceneRaycaster      scene;
     const MeshRaycaster mesh(std::make_shared<const TriangleMesh>(its_make_cube(1., 1., 1.)));

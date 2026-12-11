@@ -16,6 +16,7 @@
 #include "slic3r/GUI/Preferences.hpp"
 #include "slic3r/GUI/WebViewDialog.hpp"
 #include "slic3r/plugin/host/PluginPages.hpp"
+#include "slic3r/Utils/Spoolman.hpp"
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Format/DRC.hpp"
@@ -525,6 +526,9 @@ std::vector<Preference> build_table()
                {L("This disables all cloud features, including Orca Cloud profile syncing. Users who prefer to work entirely offline can "
                   "enable this option.\n\nNote: When Stealth Mode is enabled, your user profiles will not be backed up to Orca Cloud.")});
     t.checkbox("hide_login_side_panel", L("Hide login side panel"), {L("Hide the login side panel on the home page.")});
+    t.checkbox(Spoolman::PICKER_KEY, L("Choose filament colors from Spoolman"),
+               {L("Clicking the color of a filament in the sidebar lists the Spoolman spools. Choosing one selects the preset linked "
+                  "to its filament and takes its color, cost and density.")});
 
     //// ONLINE > Update & sync
     t.section(kOnline, L("Update & sync"));
