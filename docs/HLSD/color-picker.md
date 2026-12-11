@@ -53,6 +53,9 @@ single colors, gradients and multicolor layouts composite over the same checkerb
 as AMS custom colors. Two- and three-color stripes and four-color quadrants retain
 their layouts. Icon caches distinguish gradient and segmented modes and include
 every RGBA component; label contrast uses the composited color for single colors.
+The color painting tool's filament and remap buttons are drawn in ImGui, so they
+cannot use these bitmaps: `ImGuiWrapper::draw_filament_swatch` draws the same stripes,
+quadrants and west-to-east gradients from the same project colors, without the checkerboard.
 All composited filament preview bitmaps use opaque RGB storage, including single,
 gradient, segmented and vertical-ramp swatches. The color's alpha affects its
 appearance over the checkerboard; the finished preview carries no alpha channel.

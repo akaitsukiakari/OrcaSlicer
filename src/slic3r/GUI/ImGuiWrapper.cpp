@@ -2817,6 +2817,39 @@ void ImGuiWrapper::draw_gradient_ramp(ImDrawList *draw_list, const ImVec2 &top_l
     }
 }
 
+void ImGuiWrapper::draw_filament_swatch(ImDrawList *draw_list, const ImVec2 &top_left, const ImVec2 &bottom_right, const std::vector<ColorRGBA> &colors, bool gradient)
+{
+    if (draw_list == nullptr || colors.empty() || bottom_right.x <= top_left.x || bottom_right.y <= top_left.y)
+        return;
+
+    const size_t n = colors.size();
+    if (n > 1 && (gradient || n > 4)) {
+        // One horizontal fade per pair of neighbouring stops, the stops spread evenly over the width.
+        const float step = (bottom_right.x - top_left.x) / float(n - 1);
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const ImU32 left  = to_ImU32(colors[i]);
+            const ImU32 right = to_ImU32(colors[i + 1]);
+            const float x0    = top_left.x + float(i) * step;
+            // The last fade snaps to the rect's edge so rounding never leaves a sliver uncovered.
+            const float x1 = (i + 2 == n) ? bottom_right.x : top_left.x + float(i + 1) * step;
+            draw_list->AddRectFilledMultiColor({x0, top_left.y}, {x1, bottom_right.y}, left, right, right, left);
+        }
+    } else if (n == 4) {
+        const ImVec2 mid = {(top_left.x + bottom_right.x) * 0.5f, (top_left.y + bottom_right.y) * 0.5f};
+        draw_list->AddRectFilled(top_left, mid, to_ImU32(colors[0]));
+        draw_list->AddRectFilled({mid.x, top_left.y}, {bottom_right.x, mid.y}, to_ImU32(colors[1]));
+        draw_list->AddRectFilled({top_left.x, mid.y}, {mid.x, bottom_right.y}, to_ImU32(colors[2]));
+        draw_list->AddRectFilled(mid, bottom_right, to_ImU32(colors[3]));
+    } else {
+        const float band = (bottom_right.x - top_left.x) / float(n);
+        for (size_t i = 0; i < n; ++i) {
+            const float x0 = top_left.x + float(i) * band;
+            const float x1 = (i + 1 == n) ? bottom_right.x : top_left.x + float(i + 1) * band;
+            draw_list->AddRectFilled({x0, top_left.y}, {x1, bottom_right.y}, to_ImU32(colors[i]));
+        }
+    }
+}
+
 void ImGuiWrapper::draw_cross_hair(const ImVec2 &position, float radius, ImU32 color, int num_segments, float thickness) {
     auto draw_list = ImGui::GetOverlayDrawList();
     draw_list->AddCircle(position, radius, color, num_segments, thickness);

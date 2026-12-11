@@ -130,6 +130,17 @@ protected:
     // from Plater so the extruder swatches draw the same fade the editor previews. Plain
     // filament slots keep an empty ramp.
     std::vector<std::vector<wxColour>> m_gradient_ramps;
+    // Colours of each filament slot as the sidebar swatches show them: all of a multi-colour
+    // (co-extruded or gradient) filament's colours, or the slot's one colour.
+    struct FilamentSwatch
+    {
+        std::vector<ColorRGBA> colors;
+        bool                   gradient = false;
+
+        bool operator==(const FilamentSwatch &other) const { return gradient == other.gradient && colors == other.colors; }
+        bool operator!=(const FilamentSwatch &other) const { return !(*this == other); }
+    };
+    std::vector<FilamentSwatch>       m_filament_swatches;
     // ORCA: Cache used filaments to filter UI
     std::set<size_t>                  m_used_filaments;      // Set of used filament indices (cached)
 
@@ -158,6 +169,12 @@ private:
     {
         return idx >= 0 && idx < (int) m_gradient_ramps.size() && !m_gradient_ramps[idx].empty() ? &m_gradient_ramps[idx] : nullptr;
     }
+    // Swatch of a multi-colour filament slot, or nullptr when the slot has a single colour.
+    const FilamentSwatch* multi_color_swatch_of(int idx) const
+    {
+        return idx >= 0 && idx < (int) m_filament_swatches.size() && m_filament_swatches[idx].colors.size() > 1 ? &m_filament_swatches[idx] : nullptr;
+    }
+    static std::vector<FilamentSwatch> load_filament_swatches();
 
     // BBS
     void update_triangle_selectors_colors();
