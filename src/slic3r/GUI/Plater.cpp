@@ -9787,7 +9787,10 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__
                                                 << " "
                                                 << boost::format("3MF import message [%1%]: %2% | file: %3%") % into_u8(title) % into_u8(text) % path.string();
-                        show_info(q, text, title);
+                        // A notification, not a dialog: the load has already decided what to do, the user has no choice to make here.
+                        q->get_notification_manager()->push_notification(NotificationType::CustomNotification,
+                                                                         NotificationManager::NotificationLevel::WarningNotificationLevel,
+                                                                         into_u8(text.Strip(wxString::both)));
                     };
                     auto skip_project_config = [&](const wxString& geometry_msg) {
                         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__
