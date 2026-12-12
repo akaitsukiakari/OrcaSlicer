@@ -1744,7 +1744,8 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         m_viewer.set_color_print_colors(libvgcode::convert_filament_colors(str_color_print_colors.empty() ? str_tool_colors : str_color_print_colors));
     } else
         m_viewer.load(std::move(data));
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": %1% moves converted and loaded at %2% ms") % gcode_result.moves.size() % load_ms();
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": %1% moves %2% at %3% ms") % gcode_result.moves.size() %
+                                   (stashed != nullptr ? "restored from the kept toolpaths" : "converted and loaded") % load_ms();
 
     // Belt printers: libvgcode labels a layer with the height of its toolpaths, which
     // on a tilted layer is wherever its last extrusion happened to end, and the layer
