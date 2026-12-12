@@ -22329,6 +22329,32 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         }
 
         pDlg->init();
+        // Orca fork: what prints is the current plate (a "Print all" .gcode.3mf too, via plateindex below). Name it in
+        // the dialog and bring it into view, so a plate switch that didn't take shows before anything is sent.
+        {
+            PartPlate*        plate    = get_partplate_list().get_curr_plate();
+            const int         plate_no = get_partplate_list().get_curr_plate_index() + 1;
+            const std::string name     = plate->get_plate_name();
+            pDlg->show_plate(name.empty() ? format_wxstr(_L("Plate %1%"), plate_no) :
+                                            // TRN: Shown in the "Send G-code to printer host" dialog. %1% is the plate number, %2% its name.
+                                            format_wxstr(_L("Plate %1%: %2%"), plate_no, from_u8(name)));
+
+            // Recentre on the plate only when the view is elsewhere, keeping the angle and zoom.
+            const BoundingBoxf3& bed    = plate->get_bounding_box();
+            Camera&              camera = get_camera();
+            Vec3d                target = camera.get_target();
+            if (target.x() < bed.min.x() || target.x() > bed.max.x() || target.y() < bed.min.y() || target.y() > bed.max.y()) {
+                target.head<2>() = bed.center().head<2>();
+                camera.set_target(target);
+            }
+            // A plate picked while slicing was running doesn't reload the preview, which can still show another plate.
+            const GCodeProcessorResult* result = get_partplate_list().get_current_slice_result();
+            if (is_preview_shown() && !p->background_process.running() && plate->is_slice_result_valid() && result != nullptr &&
+                p->preview->get_canvas3d()->get_gcode_viewer().last_result_id() != result->id)
+                p->preview->reload_print();
+            if (GLCanvas3D* canvas = get_current_canvas3D())
+                canvas->render();
+        }
         if (pDlg->ShowModal() != wxID_OK) {
             return;
         }
