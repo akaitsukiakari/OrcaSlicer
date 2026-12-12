@@ -17,6 +17,7 @@ namespace libvgcode {
 
 class ViewerImpl;
 struct GCodeInputData;
+struct StashedToolpaths;
 struct PathVertex;
 class ColorRange;
 struct ColorPrint;
@@ -59,6 +60,22 @@ public:
     // See: GCodeInputData
     //
     void load(GCodeInputData&& gcode_data);
+    //
+    // Orca fork: takes the loaded toolpaths, GPU buffers included, out of the viewer, which is left
+    // empty as by reset(), so they can be put back later without loading them again. Returns nullptr
+    // when nothing is loaded. The caller owns the result and hands it back to restore_toolpaths() or
+    // release_toolpaths(); all three need the OpenGL context current.
+    //
+    StashedToolpaths* stash_toolpaths();
+    //
+    // Orca fork: replaces the loaded toolpaths with stashed ones, as load() would have left them under
+    // the current settings, and frees the stash.
+    //
+    void restore_toolpaths(StashedToolpaths* toolpaths);
+    //
+    // Orca fork: frees a stash and its GPU memory.
+    //
+    void release_toolpaths(StashedToolpaths* toolpaths);
     //
     // Render the toolpaths according to the current settings and
     // using the given camera matrices.

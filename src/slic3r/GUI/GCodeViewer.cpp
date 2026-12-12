@@ -1183,7 +1183,9 @@ GCodeViewer::GCodeViewer()
 
 GCodeViewer::~GCodeViewer()
 {
+    m_stash_shown_toolpaths = false;
     reset();
+    release_stashed_toolpaths(true);
     release_caster_depth();
     if (m_moves_slider) {
         delete m_moves_slider;
@@ -1490,8 +1492,14 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_start).count();
     };
 
+    // Orca fork: with the option on, reset() keeps the toolpaths shown so far (see stash_shown_toolpaths()).
+    // Belt printers are left out: their toolpaths depend on the designed/raw view as well.
+    const bool keep_toolpaths = wxGetApp().is_editor() && get_app_config()->get_bool("preview_keep_plate_toolpaths") &&
+                                !print.config().belt_printer.value;
+
     // release gpu memory, if used
     reset();
+    release_stashed_toolpaths(!keep_toolpaths);
 
     //BBS: add mutex for protection of gcode result
     wxGetApp().plater()->suppress_background_process(true);
@@ -1618,8 +1626,17 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
             for (GCodeProcessorResult::ObjectMass& mass : *masses)
                 mass.transform(belt_inv);
     }
-    libvgcode::GCodeInputData data = libvgcode::convert(gcode_result, str_tool_colors, str_color_print_colors, m_viewer,
-        apply_belt ? &belt_inv : nullptr);
+    // Orca fork: a result whose toolpaths were kept comes back as it was, without converting it again.
+    libvgcode::StashedToolpaths* stashed = nullptr;
+    if (keep_toolpaths) {
+        if (auto it = m_stashed_toolpaths.find(gcode_result.id); it != m_stashed_toolpaths.end()) {
+            stashed = it->second;
+            m_stashed_toolpaths.erase(it);
+        }
+    }
+    libvgcode::GCodeInputData data;
+    if (stashed == nullptr)
+        data = libvgcode::convert(gcode_result, str_tool_colors, str_color_print_colors, m_viewer, apply_belt ? &belt_inv : nullptr);
     // ORCA Tilt the marker to the layer normal of the designed belt view
     Vec3d nozzle_axis = Vec3d::UnitZ();
     if (apply_belt)
@@ -1720,7 +1737,13 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
 
     // send data to the viewer
     m_viewer.reset_default_extrusion_roles_colors();
-    m_viewer.load(std::move(data));
+    if (stashed != nullptr) {
+        m_viewer.restore_toolpaths(stashed);
+        // the colors load() takes from the data, which the filaments may have changed since
+        m_viewer.set_tool_colors(libvgcode::convert_filament_colors(str_tool_colors));
+        m_viewer.set_color_print_colors(libvgcode::convert_filament_colors(str_color_print_colors.empty() ? str_tool_colors : str_color_print_colors));
+    } else
+        m_viewer.load(std::move(data));
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": %1% moves converted and loaded at %2% ms") % gcode_result.moves.size() % load_ms();
 
     // Belt printers: libvgcode labels a layer with the height of its toolpaths, which
@@ -1807,6 +1830,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
 
     //BBS: move the id to the end of reset
     m_last_result_id = gcode_result.id;
+    m_stash_shown_toolpaths = keep_toolpaths;
     m_last_belt_show_designed = m_belt_show_designed;
     m_gcode_result = &gcode_result;
     m_move_type_counts.fill(0);
@@ -2038,10 +2062,49 @@ void GCodeViewer::reset_shell()
     m_shell_bounding_box = BoundingBoxf3();
 }
 
+void GCodeViewer::stash_shown_toolpaths()
+{
+    if (!m_stash_shown_toolpaths || m_last_result_id == static_cast<unsigned int>(-1) || m_stashed_toolpaths.count(m_last_result_id) != 0)
+        return;
+    // the option may have been turned off since the toolpaths were loaded
+    if (!get_app_config()->get_bool("preview_keep_plate_toolpaths"))
+        return;
+    if (libvgcode::StashedToolpaths* stashed = m_viewer.stash_toolpaths())
+        m_stashed_toolpaths.emplace(m_last_result_id, stashed);
+}
+
+void GCodeViewer::release_stashed_toolpaths(bool all_)
+{
+    if (m_stashed_toolpaths.empty())
+        return;
+
+    // the results the plates hold a valid slice of
+    std::set<unsigned int> valid_ids;
+    if (!all_ && wxGetApp().plater() != nullptr) {
+        PartPlateList& plates = wxGetApp().plater()->get_partplate_list();
+        for (int i = 0; i < plates.get_plate_count(); ++i) {
+            PartPlate*   plate  = plates.get_plate(i);
+            GCodeResult* result = nullptr;
+            if (plate != nullptr)
+                plate->get_print(nullptr, &result, nullptr);
+            if (result != nullptr && plate->is_slice_result_valid())
+                valid_ids.insert(result->id);
+        }
+    }
+    for (auto it = m_stashed_toolpaths.begin(); it != m_stashed_toolpaths.end();) {
+        if (valid_ids.count(it->first) == 0) {
+            m_viewer.release_toolpaths(it->second);
+            it = m_stashed_toolpaths.erase(it);
+        } else
+            ++it;
+    }
+}
+
 void GCodeViewer::reset()
 {
     //BBS: should also reset the result id
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": current result id %1% ")%m_last_result_id;
+    stash_shown_toolpaths();
     m_last_result_id = -1;
     m_belt_layer_zs.clear();
     //BBS: add only gcode mode

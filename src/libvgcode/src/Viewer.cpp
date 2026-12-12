@@ -44,6 +44,21 @@ void Viewer::load(GCodeInputData&& gcode_data)
     m_impl->load(std::move(gcode_data));
 }
 
+StashedToolpaths* Viewer::stash_toolpaths()
+{
+    return m_impl->stash_toolpaths();
+}
+
+void Viewer::restore_toolpaths(StashedToolpaths* toolpaths)
+{
+    m_impl->restore_toolpaths(toolpaths);
+}
+
+void Viewer::release_toolpaths(StashedToolpaths* toolpaths)
+{
+    m_impl->release_toolpaths(toolpaths);
+}
+
 void Viewer::render(const Mat4x4& view_matrix, const Mat4x4& projection_matrix)
 {
     m_impl->render(view_matrix, projection_matrix);

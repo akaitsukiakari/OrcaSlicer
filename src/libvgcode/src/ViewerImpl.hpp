@@ -32,9 +32,12 @@
 namespace libvgcode {
 
 struct GCodeInputData;
+struct StashedToolpaths;
 
 class ViewerImpl
 {
+    friend struct StashedToolpaths;
+
 public:
     ViewerImpl();
     ~ViewerImpl() { shutdown(); }
@@ -60,6 +63,12 @@ public:
     // from the given gcode data.
     //
     void load(GCodeInputData&& gcode_data);
+    //
+    // Orca fork: see Viewer::stash_toolpaths(), restore_toolpaths() and release_toolpaths().
+    //
+    StashedToolpaths* stash_toolpaths();
+    void restore_toolpaths(StashedToolpaths* toolpaths);
+    void release_toolpaths(StashedToolpaths* toolpaths);
 
     //
     // Update the visibility property of toolpaths in dependence
@@ -687,6 +696,8 @@ private:
     int m_translucent_pass{ 0 };
 
     void apply_pending_updates();
+    // Orca fork: exchanges what load() fills, GPU buffers included, with a stash.
+    void swap_toolpaths(StashedToolpaths& toolpaths);
     void update_view_full_range();
     void update_color_ranges();
     void update_heights_widths();
@@ -701,6 +712,69 @@ private:
     void render_cog_marker(const Mat4x4& view_matrix, const Mat4x4& projection_matrix);
     void render_tool_marker(const Mat4x4& view_matrix, const Mat4x4& projection_matrix);
 #endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+};
+
+//
+// Orca fork: what ViewerImpl::load() fills, held outside the viewer between ViewerImpl::stash_toolpaths()
+// and restore_toolpaths(). Default-constructed it is the empty state reset() leaves. The members mirror
+// those of ViewerImpl that reset() clears, except the color ranges and the center of gravity, which
+// restore_toolpaths() recomputes (VGCODE_ENABLE_COG_AND_TOOL_MARKERS is off in Orca).
+//
+struct StashedToolpaths
+{
+    Layers layers;
+    ViewRange view_range;
+    ExtrusionRoles extrusion_roles;
+    std::vector<EOptionType> options;
+    std::map<uint8_t, std::vector<ColorPrint>> used_extruders;
+    std::array<float, TIME_MODES_COUNT> total_time{ 0.0f, 0.0f };
+    std::array<float, TIME_MODES_COUNT> travels_time{ 0.0f, 0.0f };
+    std::array<std::vector<float>, TIME_MODES_COUNT> layer_start_times;
+    std::vector<uint32_t> layer_first_vertex;
+    bool layers_in_vertex_order{ false };
+    std::vector<PathVertex> vertices;
+    std::vector<ColorWithAlpha> vertices_colors;
+    bool has_translucent_colors{ false };
+    size_t enabled_translucent_segments_count{ 0 };
+    BitSet<> valid_lines_bitset;
+    AABox extrusions_box{ Vec3{ 0.0f, 0.0f, 0.0f }, Vec3{ 0.0f, 0.0f, 0.0f } };
+    PaletteWithAlpha tool_colors;
+    PaletteWithAlpha color_print_colors;
+    // the settings the stashed data was built or last updated with
+    bool spiral_vase_mode{ false };
+    ETimeMode time_mode{ ETimeMode::Normal };
+    float travels_radius{ 0.0f };
+    float wipes_radius{ 0.0f };
+#ifdef ENABLE_OPENGL_ES
+    ViewerImpl::TextureData texture_data;
+#else
+    unsigned int positions_buf_id{ 0 };
+    unsigned int positions_tex_id{ 0 };
+    unsigned int heights_widths_angles_buf_id{ 0 };
+    unsigned int heights_widths_angles_tex_id{ 0 };
+    unsigned int colors_buf_id{ 0 };
+    unsigned int colors_tex_id{ 0 };
+    unsigned int enabled_segments_buf_id{ 0 };
+    unsigned int enabled_segments_tex_id{ 0 };
+    size_t enabled_segments_count{ 0 };
+    unsigned int enabled_options_buf_id{ 0 };
+    unsigned int enabled_options_tex_id{ 0 };
+    size_t enabled_options_count{ 0 };
+    unsigned int enabled_segments_reduced_buf_id{ 0 };
+    unsigned int enabled_segments_reduced_tex_id{ 0 };
+    size_t enabled_segments_reduced_count{ 0 };
+    size_t enabled_segments_reduced_translucent_count{ 0 };
+    unsigned int enabled_options_reduced_buf_id{ 0 };
+    unsigned int enabled_options_reduced_tex_id{ 0 };
+    size_t enabled_options_reduced_count{ 0 };
+    size_t positions_tex_size{ 0 };
+    size_t height_width_angle_tex_size{ 0 };
+    size_t colors_tex_size{ 0 };
+    size_t enabled_segments_tex_size{ 0 };
+    size_t enabled_options_tex_size{ 0 };
+    size_t enabled_segments_reduced_tex_size{ 0 };
+    size_t enabled_options_reduced_tex_size{ 0 };
+#endif // ENABLE_OPENGL_ES
 };
 
 } // namespace libvgcode

@@ -236,6 +236,9 @@ void AppConfig::set_defaults()
     // ORCA: darken the layers the preview layer slider is not scrubbed to
     if (get("preview_dim_previous_layers").empty())
         set_bool("preview_dim_previous_layers", false);
+    // Orca fork: see GCodeViewer::m_stashed_toolpaths
+    if (get("preview_keep_plate_toolpaths").empty())
+        set_bool("preview_keep_plate_toolpaths", false);
 
     // ORCA: brightness of those dimmed layers, in percent. 0 = black, capped at 99 because
     // 100 would render them unchanged, which is what disabling the option already does

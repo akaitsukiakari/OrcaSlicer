@@ -1318,6 +1318,133 @@ void ViewerImpl::load(GCodeInputData&& gcode_data)
     update_enabled_entities();
 }
 
+void ViewerImpl::swap_toolpaths(StashedToolpaths& toolpaths)
+{
+    using std::swap;
+    swap(m_layers, toolpaths.layers);
+    swap(m_view_range, toolpaths.view_range);
+    swap(m_extrusion_roles, toolpaths.extrusion_roles);
+    swap(m_options, toolpaths.options);
+    swap(m_used_extruders, toolpaths.used_extruders);
+    swap(m_total_time, toolpaths.total_time);
+    swap(m_travels_time, toolpaths.travels_time);
+    swap(m_layer_start_times, toolpaths.layer_start_times);
+    swap(m_layer_first_vertex, toolpaths.layer_first_vertex);
+    swap(m_layers_in_vertex_order, toolpaths.layers_in_vertex_order);
+    swap(m_vertices, toolpaths.vertices);
+    swap(m_vertices_colors, toolpaths.vertices_colors);
+    swap(m_has_translucent_colors, toolpaths.has_translucent_colors);
+    swap(m_enabled_translucent_segments_count, toolpaths.enabled_translucent_segments_count);
+    swap(m_valid_lines_bitset, toolpaths.valid_lines_bitset);
+    swap(m_extrusions_box, toolpaths.extrusions_box);
+    swap(m_tool_colors, toolpaths.tool_colors);
+    swap(m_color_print_colors, toolpaths.color_print_colors);
+#ifdef ENABLE_OPENGL_ES
+    swap(m_texture_data, toolpaths.texture_data);
+#else
+    swap(m_positions_buf_id, toolpaths.positions_buf_id);
+    swap(m_positions_tex_id, toolpaths.positions_tex_id);
+    swap(m_heights_widths_angles_buf_id, toolpaths.heights_widths_angles_buf_id);
+    swap(m_heights_widths_angles_tex_id, toolpaths.heights_widths_angles_tex_id);
+    swap(m_colors_buf_id, toolpaths.colors_buf_id);
+    swap(m_colors_tex_id, toolpaths.colors_tex_id);
+    swap(m_enabled_segments_buf_id, toolpaths.enabled_segments_buf_id);
+    swap(m_enabled_segments_tex_id, toolpaths.enabled_segments_tex_id);
+    swap(m_enabled_segments_count, toolpaths.enabled_segments_count);
+    swap(m_enabled_options_buf_id, toolpaths.enabled_options_buf_id);
+    swap(m_enabled_options_tex_id, toolpaths.enabled_options_tex_id);
+    swap(m_enabled_options_count, toolpaths.enabled_options_count);
+    swap(m_enabled_segments_reduced_buf_id, toolpaths.enabled_segments_reduced_buf_id);
+    swap(m_enabled_segments_reduced_tex_id, toolpaths.enabled_segments_reduced_tex_id);
+    swap(m_enabled_segments_reduced_count, toolpaths.enabled_segments_reduced_count);
+    swap(m_enabled_segments_reduced_translucent_count, toolpaths.enabled_segments_reduced_translucent_count);
+    swap(m_enabled_options_reduced_buf_id, toolpaths.enabled_options_reduced_buf_id);
+    swap(m_enabled_options_reduced_tex_id, toolpaths.enabled_options_reduced_tex_id);
+    swap(m_enabled_options_reduced_count, toolpaths.enabled_options_reduced_count);
+    swap(m_positions_tex_size, toolpaths.positions_tex_size);
+    swap(m_height_width_angle_tex_size, toolpaths.height_width_angle_tex_size);
+    swap(m_colors_tex_size, toolpaths.colors_tex_size);
+    swap(m_enabled_segments_tex_size, toolpaths.enabled_segments_tex_size);
+    swap(m_enabled_options_tex_size, toolpaths.enabled_options_tex_size);
+    swap(m_enabled_segments_reduced_tex_size, toolpaths.enabled_segments_reduced_tex_size);
+    swap(m_enabled_options_reduced_tex_size, toolpaths.enabled_options_reduced_tex_size);
+#endif // ENABLE_OPENGL_ES
+}
+
+StashedToolpaths* ViewerImpl::stash_toolpaths()
+{
+    if (!m_initialized || m_vertices.empty())
+        return nullptr;
+
+    StashedToolpaths* toolpaths = new StashedToolpaths();
+    swap_toolpaths(*toolpaths);
+    toolpaths->spiral_vase_mode = m_settings.spiral_vase_mode;
+    toolpaths->time_mode        = m_settings.time_mode;
+    toolpaths->travels_radius   = m_travels_radius;
+    toolpaths->wipes_radius     = m_wipes_radius;
+    // what is left is the empty state, so this frees nothing that moved to the stash
+    reset();
+    return toolpaths;
+}
+
+void ViewerImpl::restore_toolpaths(StashedToolpaths* toolpaths)
+{
+    if (toolpaths == nullptr)
+        return;
+
+    reset();
+    swap_toolpaths(*toolpaths);
+    const ETimeMode stashed_time_mode   = toolpaths->time_mode;
+    const bool      stashed_radii_match = toolpaths->travels_radius == m_travels_radius && toolpaths->wipes_radius == m_wipes_radius;
+    m_settings.spiral_vase_mode         = toolpaths->spiral_vase_mode;
+    // it now holds the empty state reset() left, with no GPU memory
+    delete toolpaths;
+
+    // as load() does
+    if (m_settings.time_mode != ETimeMode::Normal && m_total_time[static_cast<size_t>(m_settings.time_mode)] == 0.0f)
+        m_settings.time_mode = ETimeMode::Normal;
+    // what set_time_mode() and set_travels_radius() / set_wipes_radius() redo, for changes made while stashed
+    if (stashed_time_mode != m_settings.time_mode) {
+        for (PathVertex& v : m_vertices)
+            v.layer_duration = m_layers.get_layer_time(m_settings.time_mode, static_cast<size_t>(v.layer_id));
+    }
+    if (!stashed_radii_match)
+        update_heights_widths();
+
+    if (!m_layers.empty())
+        m_layers.set_view_range(0, static_cast<uint32_t>(m_layers.count()) - 1);
+    update_view_full_range();
+    m_view_range.set_visible(m_view_range.get_enabled());
+    update_colors();
+    update_enabled_entities();
+}
+
+void ViewerImpl::release_toolpaths(StashedToolpaths* toolpaths)
+{
+    if (toolpaths == nullptr)
+        return;
+
+#ifdef ENABLE_OPENGL_ES
+    toolpaths->texture_data.reset();
+#else
+    delete_textures(toolpaths->enabled_options_reduced_tex_id);
+    delete_buffers(toolpaths->enabled_options_reduced_buf_id);
+    delete_textures(toolpaths->enabled_segments_reduced_tex_id);
+    delete_buffers(toolpaths->enabled_segments_reduced_buf_id);
+    delete_textures(toolpaths->enabled_options_tex_id);
+    delete_buffers(toolpaths->enabled_options_buf_id);
+    delete_textures(toolpaths->enabled_segments_tex_id);
+    delete_buffers(toolpaths->enabled_segments_buf_id);
+    delete_textures(toolpaths->colors_tex_id);
+    delete_buffers(toolpaths->colors_buf_id);
+    delete_textures(toolpaths->heights_widths_angles_tex_id);
+    delete_buffers(toolpaths->heights_widths_angles_buf_id);
+    delete_textures(toolpaths->positions_tex_id);
+    delete_buffers(toolpaths->positions_buf_id);
+#endif // ENABLE_OPENGL_ES
+    delete toolpaths;
+}
+
 void ViewerImpl::update_enabled_entities()
 {
     if (m_vertices.empty())
