@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <deque>
 #include <algorithm>
+#include <chrono>
 #include <ios>
 #include <iomanip>
 #include <cstring>
@@ -13248,6 +13249,10 @@ void Plater::priv::set_current_panel(wxPanel* panel, bool no_slice)
         return;
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": current_panel %1%, new_panel %2%")%current_panel%panel;
+    // Orca fork: a Preview plate click still waiting for processing to end is dropped on leaving Preview,
+    // so coming back later doesn't switch plates unexpectedly.
+    if (panel != preview && preview != nullptr)
+        preview->get_canvas3d()->clear_pending_plate_click();
 #ifdef __WXMAC__
     bool force_render = (current_panel != nullptr);
 #endif // __WXMAC__
@@ -19292,8 +19297,12 @@ void Plater::name_untitled_project(const boost::filesystem::path& file)
 
 void Plater::update_all_plate_thumbnails(bool force_update)
 {
+    const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < get_partplate_list().get_plate_count(); i++)
         update_plate_thumbnails(i, force_update);
+    // Orca fork: timed, to find what makes a plate switch slow.
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": %1% plates, force %2%, in %3% ms") % get_partplate_list().get_plate_count() % force_update %
+                                   std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
 void Plater::update_plate_thumbnails(int plate_idx, bool force_update)
@@ -23957,8 +23966,14 @@ int Plater::select_plate(int plate_index, bool need_slice)
 {
     int ret;
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, need_slice %3% ")%__LINE__ %plate_index  %need_slice;
+    // Orca fork: time the stages of a plate switch, to find what makes it slow.
+    const auto switch_start = std::chrono::steady_clock::now();
+    auto       switch_ms    = [&switch_start]() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - switch_start).count();
+    };
     take_plate_selection_snapshot();
     ret = p->partplate_list.select_plate(plate_index);
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% undo snapshot and selection at %2% ms") % plate_index % switch_ms();
     if (!ret) {
         if (is_view3D_shown())
             wxGetApp().plater()->canvas3D()->render();
@@ -23993,7 +24008,7 @@ int Plater::select_plate(int plate_index, bool need_slice)
             invalidated = p->background_process.apply(this->model(), preset_bundle->full_config(false));
         bool model_fits, validate_err;
 
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, after apply, invalidated= %3%, previous result_valid %4% ")%__LINE__ %plate_index  %invalidated %result_valid;
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, after apply, invalidated= %3%, previous result_valid %4%, at %5% ms")%__LINE__ %plate_index  %invalidated %result_valid %switch_ms();
         if (result_valid)
         {
             if (is_preview_shown())
@@ -24110,7 +24125,7 @@ int Plater::select_plate(int plate_index, bool need_slice)
     SimpleEvent event(EVT_GLCANVAS_PLATE_SELECT);
     p->on_plate_selected(event);
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, return %3%")%__LINE__ %plate_index %ret;
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, return %3%, after %4% ms")%__LINE__ %plate_index %ret %switch_ms();
     return ret;
 }
 
@@ -24144,6 +24159,7 @@ int Plater::select_sliced_plate(int plate_index, bool skip_zoom)
     int ret = 0;
     BOOST_LOG_TRIVIAL(info) << "select_sliced_plate plate_idx=" << plate_index;
 
+    const auto start = std::chrono::steady_clock::now();
     Freeze();
     ret = select_plate(plate_index, true);
     if (ret)
@@ -24155,6 +24171,8 @@ int Plater::select_sliced_plate(int plate_index, bool skip_zoom)
     if(skip_zoom)
         p->partplate_list.select_plate_view();
     Thaw();
+    BOOST_LOG_TRIVIAL(info) << "select_sliced_plate plate_idx=" << plate_index << " done in "
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() << " ms";
 
     return ret;
 }
