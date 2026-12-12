@@ -30,6 +30,7 @@
 #include <optional>
 #include <cstdint>
 #include <float.h>
+#include <map>
 #include <set>
 #include "slic3r/GUI/MeshUtils.hpp"
 #include <string>
@@ -218,6 +219,14 @@ private:
     std::vector<int> m_plater_extruder;
     bool m_gl_data_initialized{ false };
     unsigned int m_last_result_id{ 0 };
+    // Orca fork: with "Keep every plate's toolpaths loaded" (preview_keep_plate_toolpaths), the toolpaths
+    // of results no longer shown, by GCodeProcessorResult id, so switching back skips loading them again.
+    std::map<unsigned int, libvgcode::StashedToolpaths*> m_stashed_toolpaths;
+    // whether reset() stashes the toolpaths shown, set when they are loaded
+    bool m_stash_shown_toolpaths{ false };
+    void stash_shown_toolpaths();
+    // drops stashes of results no plate holds a valid slice of any more; all of them with all_ = true
+    void release_stashed_toolpaths(bool all_);
     // Belt printers: the view the loaded result was converted for (see load_as_gcode).
     bool m_last_belt_show_designed{ true };
     // Belt printers: the print Z of each viewer layer, in the viewer's layer numbering.
@@ -596,6 +605,9 @@ public:
     float get_dim_previous_layers_brightness() const { return m_viewer.get_dim_previous_layers_brightness(); }
     // ORCA: draw the toolpaths of translucent filament colors translucent
     void set_translucent_filaments(bool value) { m_viewer.set_translucent_filaments(value); }
+    // Orca fork: frees the toolpaths kept of the plates not shown (preview_keep_plate_toolpaths). The OpenGL
+    // context must be current.
+    void release_kept_toolpaths() { release_stashed_toolpaths(true); }
 
     // whether the mouse is holding either slider's handle
     bool is_slider_dragging() const { return m_layers_slider->is_dragging() || m_moves_slider->is_dragging(); }

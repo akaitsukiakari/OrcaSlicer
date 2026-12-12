@@ -362,6 +362,12 @@ std::vector<Preference> build_table()
              {L("How brightly the dimmed layers are rendered when \"Dim lower layers\" is enabled.\n"
                 "99% is barely darkened, 0% renders them black. Capped at 99% because 100% would be the same as disabling the option.")})
         .unit = L("%");
+    // Orca fork
+    t.checkbox("preview_keep_plate_toolpaths", L("Keep every plate's toolpaths loaded"),
+               {L("Keep the sliced preview of each plate in memory after switching to another plate, so switching back "
+                  "shows it without building it again. A plate is built again after it is resliced.\n"
+                  "Uses more memory and graphics memory: roughly 50 to 200 MB of memory and 15 to 65 MB of graphics memory "
+                  "for each plate of a few hours. Off: only the plate shown is kept.")});
 
     //// BEHAVIOUR > Preset
     t.section(kBehaviour, L("Preset"));
@@ -823,6 +829,11 @@ void apply_preference(const std::string& key)
     } else if (key == "hide_login_side_panel") {
         if (WebViewPanel* home = WebViewPanel::if_built())
             home->SendCloudProvidersInfo();
+    } else if (key == "preview_keep_plate_toolpaths") {
+        // Orca fork: turned off, the other plates' toolpaths are freed now rather than at the next plate switch
+        if (!config.get_bool(key))
+            if (GLCanvas3D* canvas = preview_canvas(); canvas != nullptr && canvas->make_current_for_postinit())
+                canvas->get_gcode_viewer().release_kept_toolpaths();
     } else if (key == "preview_translucent_filaments") {
         // ORCA: apply the filament translucency change immediately to the currently loaded preview
         if (GLCanvas3D* canvas = preview_canvas()) {
