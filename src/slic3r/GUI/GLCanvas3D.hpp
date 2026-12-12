@@ -800,6 +800,9 @@ private:
     mutable GLToolbar m_main_toolbar;
     mutable GLToolbar m_separator_toolbar;
     mutable IMToolbar m_sel_plate_toolbar;
+    // Orca fork: a Preview plate the user clicked while slicing or an export was running, selected once
+    // that finishes instead of dropping the click. -1 when none.
+    int m_pending_plate_click{ -1 };
     // Thumbnails of the plate switcher (Focus mode), refreshed when the plater's version changes.
     std::vector<std::unique_ptr<IMToolbarItem>> m_plate_switcher_items;
     unsigned m_plate_switcher_version{ unsigned(-1) };
@@ -1188,6 +1191,7 @@ public:
 
     void set_config(const DynamicPrintConfig* config);
     void set_process(BackgroundSlicingProcess* process) { m_process = process; }
+    void clear_pending_plate_click() { m_pending_plate_click = -1; }
     void set_model(Model* model);
     const Model* get_model() const { return m_model; }
 
@@ -1798,6 +1802,8 @@ private:
     void _place_main_toolbar();
     void _render_main_toolbar();
     void _render_imgui_select_plate_toolbar();
+    // Selects (and slices if needed) the Preview plate list's item i, as a click on it does.
+    void _select_plate_toolbar_item(int i);
     // Prepare: picks the plate to show while the inactive ones are hidden.
     void _render_plate_switcher();
     void _render_assemble_view_toolbar() const;

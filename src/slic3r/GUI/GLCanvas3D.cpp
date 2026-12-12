@@ -11664,6 +11664,24 @@ static bool plate_toolbar_keeps_scrollbar(bool shown, float scrollbar_size)
            (ImGui::GetIO().MouseDown[0] && GImGui->ActiveId != 0 && GImGui->ActiveIdWindow == ImGui::GetCurrentWindow());
 }
 
+void GLCanvas3D::_select_plate_toolbar_item(int i)
+{
+    IMToolbarItem* item = m_sel_plate_toolbar.m_items[i];
+    if (m_sel_plate_toolbar.m_all_plates_stats_item)
+        m_sel_plate_toolbar.m_all_plates_stats_item->selected = false;
+    bool was_active = item->selected;
+    item->selected = true;
+    // begin to slicing plate
+    if (item->slice_state != IMToolbarItem::SliceState::SLICED)
+        wxGetApp().plater()->update(true, true);
+    wxCommandEvent* evt = new wxCommandEvent(EVT_GLTOOLBAR_SELECT_SLICED_PLATE);
+    // ORCA dont reset viewing angle if item was active and non sliced to allow making comparisons on parameter changes
+    if(!was_active || (was_active && item->slice_state == IMToolbarItem::SliceState::SLICED))
+        evt->SetExtraLong(1); // 1 = skip zooming plate
+    evt->SetInt(i);
+    wxQueueEvent(wxGetApp().plater(), evt);
+}
+
 //BBS: GUI refactor: GLToolbar adjust
 //when rendering, {0, 0} is at the center, {-0.5, 0.5} at the left-up
 void GLCanvas3D::_render_imgui_select_plate_toolbar()
@@ -11940,6 +11958,17 @@ void GLCanvas3D::_render_imgui_select_plate_toolbar()
         ImGui::SetWindowFontScale(1.2f);
     }
 
+    // Orca fork: select a plate clicked while processing ran, now that it has finished. Slice all moves the
+    // current plate between its plates with nothing running, so wait for the whole run (m_is_slicing).
+    if (m_pending_plate_click >= 0 && m_process != nullptr && !m_process->running() &&
+        !wxGetApp().plater()->is_background_process_slicing()) {
+        const int pending = m_pending_plate_click;
+        m_pending_plate_click = -1;
+        if (pending < int(m_sel_plate_toolbar.m_items.size()) &&
+            m_sel_plate_toolbar.m_items[pending]->slice_state != IMToolbarItem::SliceState::SLICE_FAILED)
+            _select_plate_toolbar_item(pending);
+    }
+
     for (int i = 0; i < m_sel_plate_toolbar.m_items.size(); i++) {
         IMToolbarItem* item = m_sel_plate_toolbar.m_items[i];
 
@@ -11972,6 +12001,8 @@ void GLCanvas3D::_render_imgui_select_plate_toolbar()
 
         if (item->selected)
             ImGui::PushStyleColor(ImGuiCol_Border, is_plate_hovered ? ImGuiWrapper::COL_ORCA_HOVER : ImGuiWrapper::COL_ORCA);
+        else if (i == m_pending_plate_click) // Orca fork: the plate that will be selected when processing ends
+            ImGui::PushStyleColor(ImGuiCol_Border, ImGuiWrapper::COL_ORCA_HOVER);
         else
             ImGui::PushStyleColor(ImGuiCol_Border, is_plate_hovered ? button_hover : ImVec4(.0f, .0f, .0f, .0f));
 
@@ -11999,18 +12030,13 @@ void GLCanvas3D::_render_imgui_select_plate_toolbar()
                 }
             }
             else if (m_process && !m_process->running()) {
-                all_plates_stats_item->selected = false;
-                bool was_active = item->selected;
-                item->selected = true;
-                // begin to slicing plate
-                if (item->slice_state != IMToolbarItem::SliceState::SLICED)
-                    wxGetApp().plater()->update(true, true);
-                wxCommandEvent* evt = new wxCommandEvent(EVT_GLTOOLBAR_SELECT_SLICED_PLATE);
-                // ORCA dont reset viewing angle if item was active and non sliced to allow making comparisons on parameter changes
-                if(!was_active || (was_active && item->slice_state == IMToolbarItem::SliceState::SLICED)) 
-                    evt->SetExtraLong(1); // 1 = skip zooming plate
-                evt->SetInt(i);
-                wxQueueEvent(wxGetApp().plater(), evt);
+                m_pending_plate_click = -1;
+                _select_plate_toolbar_item(i);
+            }
+            else if (m_process) {
+                // Orca fork: slicing or an export is running, which a plate switch can't interrupt. Keep the
+                // click and select the plate once it finishes, rather than drop it without a sign.
+                m_pending_plate_click = i;
             }
         }
         ImGui::PopStyleColor(4);

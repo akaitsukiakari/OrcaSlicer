@@ -1484,6 +1484,11 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
 
     //BBS: add logs
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": gcode result %1%, new id %2%, gcode file %3% ") % (&gcode_result) % m_last_result_id % gcode_result.filename;
+    // Orca fork: time the stages of a load, to find what makes a plate switch slow.
+    const auto load_start = std::chrono::steady_clock::now();
+    auto       load_ms    = [&load_start]() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_start).count();
+    };
 
     // release gpu memory, if used
     reset();
@@ -1716,6 +1721,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     // send data to the viewer
     m_viewer.reset_default_extrusion_roles_colors();
     m_viewer.load(std::move(data));
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": %1% moves converted and loaded at %2% ms") % gcode_result.moves.size() % load_ms();
 
     // Belt printers: libvgcode labels a layer with the height of its toolpaths, which
     // on a tilted layer is wherever its last extrusion happened to end, and the layer
@@ -1825,6 +1831,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_only_gcode_in_preview = only_gcode;
 
     m_sequential_view.gcode_window.load_gcode(gcode_result.filename, gcode_result.lines_ends);
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": G-code window loaded at %1% ms") % load_ms();
 
     //BBS: add only gcode mode
     //if (wxGetApp().is_gcode_viewer())
@@ -1962,6 +1969,7 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_gcode_check_result = gcode_result.gcode_check_result;
 
     filament_printable_reuslt = gcode_result.filament_printable_reuslt;
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": done in %1% ms") % load_ms();
     //BBS: add mutex for protection of gcode result
     gcode_result.unlock();
     wxGetApp().plater()->schedule_background_process();

@@ -536,6 +536,14 @@ PrintHostSendDialog::PrintHostSendDialog(const fs::path &path, PrintHostPostUplo
     txt_filename->OSXDisableAllSmartSubstitutions();
 #endif
 }
+void PrintHostSendDialog::show_plate(const wxString& plate)
+{
+    auto* label = new wxStaticText(this, wxID_ANY, plate);
+    label->SetFont(boldfont);
+    content_sizer->Insert(0, label, 0, wxBOTTOM, VERT_SPACING);
+    finalize();
+}
+
 void PrintHostSendDialog::init()
 {
     const auto& path = m_path;

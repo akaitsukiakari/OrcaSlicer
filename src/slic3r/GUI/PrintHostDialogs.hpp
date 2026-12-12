@@ -59,6 +59,8 @@ public:
     virtual void EndModal(int ret) override;
     virtual void init();
     virtual std::map<std::string, std::string> extendedInfo() const { return {}; }
+    // Orca fork: names the plate that will print, in bold above the filename. Call after init().
+    void show_plate(const wxString& plate);
 
 protected:
     wxTextCtrl *txt_filename;
