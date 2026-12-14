@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cassert>
 #include <map>
+#include <utility>
 #include <boost/algorithm/string/classification.hpp>
 #include <cstdlib>
 #include "libslic3r.h"
@@ -3857,6 +3858,17 @@ void PrintConfigDef::init_fff_params()
     def->sidetext = L("money/kg");
     def->min = 0;
     def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
+    // Orca: price and density of the Spoolman spool in each filament slot, saved with the project.
+    // Slicing uses them in place of the preset's filament_cost and filament_density; 0 keeps the preset's.
+    // Internal use only, no translation.
+    def = this->add("filament_spool_cost", coFloats);
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
+    def = this->add("filament_spool_density", coFloats);
+    def->mode = comDevelop;
     def->set_default_value(new ConfigOptionFloats { 0. });
 
     def = this->add("filament_settings_id", coStrings);
@@ -14785,6 +14797,19 @@ static bool is_XL_printer(const std::string& printer_notes)
 {
     return boost::algorithm::contains(printer_notes, "PRINTER_VENDOR_PRUSA3D")
         && boost::algorithm::contains(printer_notes, "PRINTER_MODEL_XL");
+}
+
+void apply_filament_spool_overrides(DynamicPrintConfig &config)
+{
+    for (const auto &[spool_key, preset_key] : {std::pair{"filament_spool_cost", "filament_cost"}, std::pair{"filament_spool_density", "filament_density"}}) {
+        const auto *spool  = config.option<ConfigOptionFloats>(spool_key);
+        auto       *values = config.option<ConfigOptionFloats>(preset_key);
+        if (spool == nullptr || values == nullptr)
+            continue;
+        for (size_t i = 0; i < std::min(spool->values.size(), values->values.size()); ++i)
+            if (spool->values[i] > 0.)
+                values->values[i] = spool->values[i];
+    }
 }
 
 bool is_XL_printer(const DynamicPrintConfig &cfg)

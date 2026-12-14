@@ -6136,8 +6136,8 @@ void Sidebar::on_bed_type_change(BedType bed_type)
         p->combo_printer_bed->SetSelection(0);
 }
 
-// Remembers the Spoolman spool behind each synced filament, and updates the cost and density
-// of the user presets linked to their filaments.
+// Remembers the Spoolman spool behind each synced filament, and costs and weighs each synced filament
+// with its own spool's price and density, leaving the presets as they are.
 static void sync_spoolman_filaments(bool direct_sync, const std::map<int, AMSMapInfo>& sync_maps)
 {
     auto& synced = Spoolman::synced_filaments();
@@ -6155,28 +6155,25 @@ static void sync_spoolman_filaments(bool direct_sync, const std::map<int, AMSMap
         if (!entry.second.opt_string("filament_id", 0u).empty())
             list_slots.push_back(slot_index(entry.second.opt_string("ams_id", 0u), entry.second.opt_string("slot_id", 0u)));
 
-    auto&    bundle = *wxGetApp().preset_bundle;
-    wxString updated;
+    auto& bundle = *wxGetApp().preset_bundle;
     for (int i = 0; i < int(bundle.filament_presets.size()); ++i) {
         int slot = -1;
         if (!direct_sync) {
             if (auto it = sync_maps.find(i); it != sync_maps.end())
                 slot = slot_index(it->second.ams_id, it->second.slot_id);
+            else
+                continue; // not synced: keeps what it had
         } else if (i < int(list_slots.size()))
             slot = list_slots[i];
         auto spool = slot_spools.find(slot);
-        if (spool == slot_spools.end())
+        if (spool == slot_spools.end()) {
+            // Synced from a slot without a known spool: back to its preset's price and density.
+            Spoolman::set_slot_spool(bundle, i, nullptr);
             continue;
-        const std::string& preset = bundle.filament_presets[i];
-        synced[i]                 = {spool->second, preset};
-        if (Spoolman::linked_preset(spool->second.filament_id) == preset &&
-            Spoolman::update_preset(bundle.filaments, preset, spool->second))
-            updated += "\n- " + from_u8(preset);
+        }
+        synced[i] = {spool->second, bundle.filament_presets[i]};
+        Spoolman::set_slot_spool(bundle, i, &spool->second);
     }
-    if (!updated.empty())
-        wxGetApp().plater()->get_notification_manager()->push_notification(
-            NotificationType::CustomNotification, NotificationManager::NotificationLevel::RegularNotificationLevel,
-            into_u8(_L("Cost and density updated from Spoolman:") + updated));
 }
 
 // Without a sync since Orca started, takes a filament to hold the spool of a slot read when the

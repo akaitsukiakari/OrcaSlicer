@@ -423,6 +423,38 @@ TEST_CASE("Filament slots are independent of the printer's extruder count", "[Pr
     }
 }
 
+TEST_CASE("A filament slot's Spoolman spool values stay with the slot until its preset changes", "[Preset][Bundle]")
+{
+    PresetBundle bundle;
+    add_inmemory_preset(bundle.filaments, "My PLA");
+    add_inmemory_preset(bundle.filaments, "My PETG");
+    bundle.filament_presets.assign(2, "My PLA");
+    bundle.set_filament_spool(0, 25., 1.24);
+    bundle.set_filament_spool(1, 40., 1.26);
+    const auto cost    = [&bundle] { return bundle.project_config.option<ConfigOptionFloats>("filament_spool_cost")->values; };
+    const auto density = [&bundle] { return bundle.project_config.option<ConfigOptionFloats>("filament_spool_density")->values; };
+    REQUIRE(cost() == std::vector<double>{25., 40.});
+    REQUIRE(density() == std::vector<double>{1.24, 1.26});
+
+    SECTION("selecting the same preset keeps them") {
+        bundle.set_filament_preset(1, "My PLA");
+        CHECK(cost() == std::vector<double>{25., 40.});
+    }
+    SECTION("selecting another preset clears only that slot") {
+        bundle.set_filament_preset(1, "My PETG");
+        CHECK(cost() == std::vector<double>{25., 0.});
+        CHECK(density() == std::vector<double>{1.24, 0.});
+    }
+    SECTION("deleting a slot moves the later slots' values down") {
+        bundle.update_num_filaments(0);
+        CHECK(cost() == std::vector<double>{40.});
+    }
+    SECTION("they reach the full config") {
+        const DynamicPrintConfig config = bundle.full_config();
+        CHECK(config.option<ConfigOptionFloats>("filament_spool_cost")->values == std::vector<double>{25., 40.});
+    }
+}
+
 TEST_CASE("A preset bundle builds its full config before its presets load", "[Preset][Bundle][Regression]")
 {
     PresetBundle bundle;

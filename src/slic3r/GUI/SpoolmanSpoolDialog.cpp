@@ -5,8 +5,6 @@
 #include "I18N.hpp"
 #include "MainFrame.hpp"
 #include "MsgDialog.hpp"
-#include "NotificationManager.hpp"
-#include "Plater.hpp"
 #include "PresetComboBoxes.hpp"
 #include "SpoolmanLinkDialog.hpp"
 #include "format.hpp"
@@ -214,12 +212,11 @@ void pick_spoolman_spool(PlaterPresetComboBox& combo)
     }
 
     const std::string preset = bundle.filament_presets[idx];
-    if (linked == preset && Spoolman::update_preset(bundle.filaments, preset, spool))
-        wxGetApp().plater()->get_notification_manager()->push_notification(
-            NotificationType::CustomNotification, NotificationManager::NotificationLevel::RegularNotificationLevel,
-            into_u8(_L("Cost and density updated from Spoolman:") + "\n- " + from_u8(preset)));
-    // Checked against the remaining weight when slicing, as a synced spool is.
+    // Costed and weighed with this spool's price and density; checked against its remaining weight when
+    // slicing, as a synced spool is.
+    Spoolman::set_slot_spool(bundle, idx, &spool);
     Spoolman::synced_filaments()[idx] = {spool, preset};
+    combo.update(); // its tooltip shows the spool's price
     if (!spool.colors.empty())
         combo.sync_colour_config(spool.colors, spool.gradient);
 }

@@ -652,6 +652,10 @@ public:
     // Set the filament preset name. As the name could come from the UI selection box,
     // an optional "(modified)" suffix will be removed from the filament name.
     void                        set_filament_preset(size_t idx, const std::string &name);
+    // Orca: sets the price per kg and density of the Spoolman spool in filament slot idx, which slicing uses
+    // in place of its preset's (filament_spool_cost/filament_spool_density); 0 uses the preset's. Changing
+    // the slot's preset clears them.
+    void                        set_filament_spool(size_t idx, double cost, double density);
 
     // Read out the number of extruders from an active printer preset,
     // update size and content of filament_presets.
