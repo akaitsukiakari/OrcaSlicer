@@ -61,6 +61,11 @@ function Set_RecentFile_MouseRightBtn_Event()
 			OnExploreRecentFile();
 		return false; // Block events from parent
 	});
+	$(".FileActionsPin").mousedown(function(e){
+		if(e.which == 1)
+			OnPinRecentFile($(this).attr('fpath'), $(this).attr('pin') == '1');
+		return false; // Block events from parent
+	});
 	$(".FileActionsRemove").mousedown(function(e){		
 		RightBtnFilePath=$(this).attr('fpath');
 		if(e.which == 1)
@@ -360,6 +365,7 @@ function ShowRecentFileList( pList )
 		let sTime=OneFile['time'];
 		let sName=OneFile['project_name'];
 		let sPublished=OneFile['published'] == '1';
+		let bPinned=OneFile['pinned'] == '1';
 		sImages[sPath] = sImg;
 		
 		//let index=sPath.lastIndexOf('\\')>0?sPath.lastIndexOf('\\'):sPath.lastIndexOf('\/');
@@ -371,17 +377,28 @@ function ShowRecentFileList( pList )
 		
 		let sBadge=sPublished? '<span class="FilePublishedBadge">'+T("published_badge", "PUB")+'</span>':'';
 		let sLogoBadge=sPublished? '<img class="FileLogoBadge" src="../../images/OrcaSlicer_gradient_circle.svg" alt="" />':'';
+		let sPinBadge=bPinned? '<div class="FilePinBadge"><div class="icon16"></div></div>':'';
+		// ORCA a pinned card offers Unpin in place of Remove; Clear all leaves pinned cards alone
+		let sPinBtn='<div class="FileActionsPin ButtonStyleRegular ButtonTypeWindow'+(bPinned?' Pinned':'')+'" fpath="'+sPath+'" pin="'+(bPinned?'0':'1')+'" title="'+(bPinned?T("unpin","Unpin"):T("pin_to_top","Pin to top"))+'">'+
+						'<div class="icon16"></div>'+
+					'</div>';
+		let sRemoveBtn=bPinned? '':
+					'<div class="FileActionsRemove ButtonStyleAlert ButtonTypeWindow" fpath="'+sPath+'">'+
+						'<div class="icon16"/></div>'+
+					'</div>';
 
-		let TmpHtml='<div class="FileItem"  fpath="'+sPath+'"  >'+
+		// ORCA a full-width break between the pinned cards and the rest
+		if (!bPinned && n>0 && pList[n-1]['pinned']=='1')
+			strHtml+='<div class="PinnedDivider"></div>';
+
+		let TmpHtml='<div class="FileItem'+(bPinned?' Pinned':'')+'"  fpath="'+sPath+'"  >'+
 						'<a class="FileTip" title="'+sPath+'"></a>'+
-						'<div class="FileImg" ><img src="'+sImg+'" onerror="this.onerror=null;this.src=\'img/d.png\';"  alt="No Image"  />'+sLogoBadge+'</div>'+
+						'<div class="FileImg" ><img src="'+sImg+'" onerror="this.onerror=null;this.src=\'img/d.png\';"  alt="No Image"  />'+sLogoBadge+sPinBadge+'</div>'+
 						'<div class="FileNamePack">'+sBadge+'<div class="FileName TextS1">'+sName+'</div></div>'+
 						'<div class="FileDate">'+sTime+'</div>'+
 						'<div class="FileActions">'+
 							'<div class="FileActionsReveal '+btnStyle+' ButtonTypeWindow trans" fpath="'+btnPath+'" data-i18n="show_in_folder">Show in folder</div>'+
-							'<div class="FileActionsRemove ButtonStyleAlert ButtonTypeWindow" fpath="'+sPath+'">'+
-								'<div class="icon16"/></div>'+
-							'</div>'+
+							sPinBtn+sRemoveBtn+
 						'</div>'+
 			    	'</div>';
 		
@@ -511,9 +528,24 @@ function OnDeleteRecentFile( )
 	SendWXMessage( JSON.stringify(tSend) );
 }
 
+function OnPinRecentFile( strPath, bPin )
+{
+	// C++ answers with the reordered list
+	var tSend={};
+	tSend['sequence_id']=Math.round(new Date() / 1000);
+	tSend['command']="homepage_pin_recentfile";
+	tSend['data']={};
+	tSend['data']['path']=strPath;
+	tSend['data']['pin']=bPin;
+
+	SendWXMessage( JSON.stringify(tSend) );
+}
+
 function OnDeleteAllRecentFiles()
 {
-	$('#FileList').html('');
+	// ORCA pinned cards stay
+	$('#FileList .FileItem').not('.Pinned').remove();
+	$('#FileList .PinnedDivider').remove();
 	UpdateRecentClearBtnDisplay();
 	
 	var tSend={};
@@ -525,12 +557,15 @@ function OnDeleteAllRecentFiles()
 
 function UpdateRecentClearBtnDisplay()
 {
-    let AllFile=$(".FileItem");
+    let AllFile=$(".FileItem").not(".Pinned");
 	let nFile=AllFile.length;	
 	if( nFile>0 )
 		$("#RecentClearAllBtn").show();
 	else
+	{
 		$("#RecentClearAllBtn").hide();
+		$("#FileList .PinnedDivider").remove(); // ORCA nothing left below the pinned cards
+	}
 }
 
 

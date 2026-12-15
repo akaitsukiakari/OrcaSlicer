@@ -395,6 +395,9 @@ public:
 
     std::vector<std::string> get_recent_projects() const;
     void set_recent_projects(const std::vector<std::string>& recent_projects);
+    // Orca: projects pinned to the top of the home page's recent list; never evicted or cleared with the recents.
+    std::vector<std::string> get_pinned_projects() const;
+    void set_pinned_projects(const std::vector<std::string>& pinned_projects);
 
 	void set_mouse_device(const std::string& name, double translation_speed, double translation_deadzone, float rotation_speed, float rotation_deadzone, double zoom_speed, bool swap_yz, bool invert_x, bool invert_y, bool invert_z, bool invert_yaw, bool invert_pitch, bool invert_roll);
 	std::vector<std::string> get_mouse_device_names() const;
@@ -457,6 +460,9 @@ public:
     void remove_cloud_provider(const std::string& provider);
 
 private:
+    std::vector<std::string> get_path_list(const std::string& section) const;
+    void set_path_list(const std::string& section, const std::vector<std::string>& paths);
+
 	template<typename T>
 	bool get_3dmouse_device_numeric_value(const std::string &device_name, const char *parameter_name, T &out) const
 	{

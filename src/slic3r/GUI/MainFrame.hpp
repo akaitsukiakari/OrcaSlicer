@@ -330,6 +330,8 @@ class MainFrame : public DPIFrame
     };
 
     FileHistory m_recent_projects;
+    // Orca: thumbnail and published flag of pinned projects that dropped out of m_recent_projects, by path.
+    std::map<wxString, std::pair<std::string, bool>> m_pinned_project_info;
 
     enum class ESettingsLayout
     {
@@ -516,6 +518,8 @@ public:
     void        get_recent_projects(boost::property_tree::wptree &tree, int images);
     void        open_recent_project(size_t file_id, wxString const & filename);
     void        remove_recent_project(size_t file_id, wxString const &filename);
+    // Orca: pin a project to the top of the home page's recent list, or unpin it.
+    void        pin_recent_project(wxString const &filename, bool pin);
 
     void        technology_changed();
 

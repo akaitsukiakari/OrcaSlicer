@@ -894,6 +894,56 @@ body.cloud-mode #LeftBoard
 .FileActionsRemove       .icon16 {background: var(--fg-color-text)}
 .FileActionsRemove:hover .icon16 {background: #FFF}
 
+/* ORCA pinned recent projects */
+.FileItem {
+	--icon-pin: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g style="fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round"><path d="M10.5,1.5l4,4M11.5,2.5l-4,3.5-3-.5-1.5,1.5,5.5,5.5,1.5-1.5-.5-3,3.5-4M5.5,10.5l-4,4"/></g></svg>');
+	--icon-pin-filled: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g style="stroke:currentColor;stroke-linecap:round;stroke-linejoin:round"><path d="M10.5,1.5l4,4" style="fill:none"/><path d="M11.5,2.5l-4,3.5-3-.5-1.5,1.5,5.5,5.5,1.5-1.5-.5-3,3.5-4Z" style="fill:currentColor"/><path d="M5.5,10.5l-4,4" style="fill:none"/></g></svg>');
+}
+
+.FileActionsPin {
+	position: relative; /* Allows mouse events for child elements and blocks parent evemts*/
+	border: 4px solid var(--bg-color-sidebar); /* increases hitbox size */
+	border-radius: 17px; /* 13 + 4 */
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding-left: 4px;
+	padding-right: 4px;
+	min-width: unset;
+	margin-left: auto;
+	--icon-url: var(--icon-pin);
+}
+.FileActionsPin.Pinned { margin-right: -4px; --icon-url: var(--icon-pin-filled); }
+.FileActionsPin + .FileActionsRemove { margin-left: 0; }
+
+.FileActionsPin       .icon16 {background: var(--fg-color-text)}
+.FileActionsPin.Pinned .icon16 {background: var(--main-color)}
+.FileActionsPin:hover .icon16 {background: var(--fg-color-text)}
+
+.FileImg .FilePinBadge
+{
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	width: 26px;
+	height: 26px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background-color: rgba(255,255,255,0.85);
+	border-radius: 50%;
+	--icon-url: var(--icon-pin-filled);
+}
+.FilePinBadge .icon16 {background: var(--main-color)}
+
+.PinnedDivider
+{
+	flex-basis: 100%;
+	height: 0;
+	margin: 4px 16px 4px 0;
+	border-top: 1px solid var(--border-color);
+}
+
 /*--------Mall------*/
 #MallBoard
 {
