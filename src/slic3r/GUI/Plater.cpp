@@ -6718,7 +6718,7 @@ Sidebar::AmsSyncApplied Sidebar::apply_ams_sync(bool direct_sync, std::map<int, 
     auto badge_combox_filament = [sync_color_only](PlaterPresetComboBox *c) {
         auto tip     = sync_color_only ? _L("Only filament color information has been synchronized from printer.") :
                                          _L("Filament type and color information have been synchronized, but slot information is not included.");
-        c->SetToolTip(tip);
+        c->SetToolTip(tip + c->spool_price_tip());
         c->set_sync_badge(true);
     };
     { // badge ams filament
