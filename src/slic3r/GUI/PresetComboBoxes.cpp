@@ -1620,6 +1620,13 @@ void PlaterPresetComboBox::update()
     }
     Thaw();
 
+    // Orca: a slot holding a Spoolman spool is costed with the spool's price, not the preset's.
+    if (m_type == Preset::TYPE_FILAMENT && m_filament_idx >= 0 && !tooltip.IsEmpty())
+        if (const auto* cost = wxGetApp().preset_bundle->project_config.option<ConfigOptionFloats>("filament_spool_cost");
+            cost && m_filament_idx < int(cost->values.size()) && cost->values[m_filament_idx] > 0.)
+            // TRN %1% is a price per kilogram of filament, in the user's currency.
+            tooltip += "\n" + format_wxstr(_L("Price from its Spoolman spool: %1%/kg"), wxString::Format("%.2f", cost->values[m_filament_idx]));
+
     if (!tooltip.IsEmpty()) {
 #ifdef __WXMSW__
         // From the Windows 2004 the tooltip for preset combobox doesn't work after next call of SetTooltip()

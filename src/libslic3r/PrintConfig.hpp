@@ -1813,6 +1813,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_extruder_compatibility))
     ((ConfigOptionFloats,              filament_change_length))
     ((ConfigOptionFloats,              filament_cost))
+    ((ConfigOptionFloats,              filament_spool_cost))
+    ((ConfigOptionFloats,              filament_spool_density))
     ((ConfigOptionStrings,             default_filament_colour))
     ((ConfigOptionInts,                temperature_vitrification))  //BBS
     ((ConfigOptionFloats,              filament_max_volumetric_speed))
@@ -2607,6 +2609,9 @@ private:
     static PrintAndCLIConfigDef s_def;
 };
 
+// Orca: replaces filament_cost and filament_density of each filament slot holding a Spoolman spool
+// (filament_spool_cost / filament_spool_density above 0) with the spool's values.
+void apply_filament_spool_overrides(DynamicPrintConfig &config);
 bool is_XL_printer(const DynamicPrintConfig &cfg);
 bool is_XL_printer(const PrintConfig &cfg);
 

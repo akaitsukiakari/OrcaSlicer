@@ -6,7 +6,7 @@
 
 namespace Slic3r {
 
-class PresetCollection;
+class PresetBundle;
 
 // A Spoolman spool loaded in a printer slot.
 struct SpoolmanSpool
@@ -75,9 +75,10 @@ void        set_linked_preset(int filament_id, const std::string& label, const s
 // The links the user made, by Spoolman filament id, with the filament label and the preset name.
 std::map<int, std::pair<std::string, std::string>> links();
 
-// Writes the spool's cost per kg and density into a user filament preset and saves it, when they
-// differ from the preset's. Returns true when the preset was saved.
-bool update_preset(PresetCollection& filaments, const std::string& preset_name, const SpoolmanSpool& spool);
+// Sets the spool's cost per kg and density on filament slot idx of the project, which slicing uses in
+// place of its preset's. Without a spool, the slot goes back to its preset's. Presets are left as they are,
+// so two spools of one preset keep their own prices.
+void set_slot_spool(PresetBundle& bundle, int idx, const SpoolmanSpool* spool);
 
 } // namespace Spoolman
 } // namespace Slic3r

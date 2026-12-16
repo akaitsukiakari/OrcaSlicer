@@ -2,8 +2,7 @@
 #include "Http.hpp"
 
 #include "libslic3r/AppConfig.hpp"
-#include "libslic3r/Config.hpp"
-#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 
 #include "nlohmann/json.hpp"
@@ -244,41 +243,12 @@ std::map<int, std::pair<std::string, std::string>> links()
     return out;
 }
 
-bool update_preset(PresetCollection& filaments, const std::string& preset_name, const SpoolmanSpool& spool)
+void set_slot_spool(PresetBundle& bundle, int idx, const SpoolmanSpool* spool)
 {
-    Preset* preset = filaments.find_preset(preset_name);
-    if (!preset || !preset->is_user())
-        return false;
-
-    std::map<std::string, double> values;
-    if (spool.cost_per_kg() > 0.)
-        values["filament_cost"] = std::round(spool.cost_per_kg() * 100.) / 100.;
-    if (spool.density > 0.)
-        values["filament_density"] = spool.density;
-
-    bool       changed = false;
-    const bool edited  = filaments.get_selected_preset_name() == preset->name;
-    for (const auto& [key, value] : values) {
-        auto* opt = preset->config.option<ConfigOptionFloats>(key);
-        if (!opt || opt->values.empty() || std::abs(opt->values.front() - value) < 1e-6)
-            continue;
-        std::fill(opt->values.begin(), opt->values.end(), value);
-        // The selected preset is shown with its edited copy, which would otherwise show the change as unsaved.
-        if (edited)
-            if (auto* edited_opt = filaments.get_edited_preset().config.option<ConfigOptionFloats>(key))
-                std::fill(edited_opt->values.begin(), edited_opt->values.end(), value);
-        changed = true;
-    }
-    if (!changed)
-        return false;
-
-    // Saved as save_current_preset() does, without selecting the preset.
-    const Preset* parent = filaments.get_preset_parent(*preset);
-    preset->save(parent ? const_cast<DynamicPrintConfig*>(&parent->config) : nullptr);
-    preset->sync_info = "update";
-    preset->save_info();
-    BOOST_LOG_TRIVIAL(info) << "Spoolman: updated cost and density of " << preset->name << " from spool " << spool.id;
-    return true;
+    if (idx < 0)
+        return;
+    const double cost = spool ? std::round(spool->cost_per_kg() * 100.) / 100. : 0.;
+    bundle.set_filament_spool(size_t(idx), cost, spool ? spool->density : 0.);
 }
 
 } // namespace Spoolman

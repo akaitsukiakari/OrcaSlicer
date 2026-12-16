@@ -166,7 +166,10 @@ static std::vector<std::string> s_project_options {
     "filament_mixed_gradient",
     "filament_mixed_gradient_range",
     "filament_mixed_gradient_curve",
-    "filament_mixed_gradient_per_part"
+    "filament_mixed_gradient_per_part",
+    // Orca: price and density of the Spoolman spool in each filament slot.
+    "filament_spool_cost",
+    "filament_spool_density"
 };
 
 // Project options applied when loading a "published" 3MF project: s_project_options minus the
@@ -3919,6 +3922,15 @@ static void load_mixed_filament_settings(DynamicPrintConfig &project_config, App
     };
 
     load_bools("filament_is_mixed");
+    // Orca: the Spoolman spools' prices and densities, per slot like the mixes.
+    for (const char *key : {"filament_spool_cost", "filament_spool_density"}) {
+        auto *opt = project_config.option<ConfigOptionFloats>(key, true);
+        bool  found = false;
+        const std::string s = raw_value(key, found);
+        if (!found || s.empty() || !opt->deserialize(s))
+            opt->values.clear();
+        opt->values.resize(n_filaments, 0.);
+    }
     load_strings("filament_mixed_components");
     load_strings("filament_mixed_sublayer_ratios");
     load_bools("filament_mixed_gradient");
@@ -4335,6 +4347,9 @@ void PresetBundle::export_selections(AppConfig &config)
     };
     if (auto *opt = project_config.option<ConfigOptionBools>("filament_is_mixed"))
         config.set_printer_setting(printer_name, "filament_is_mixed", join_bools(opt->values));
+    for (const char *key : {"filament_spool_cost", "filament_spool_density"})
+        if (auto *opt = project_config.option<ConfigOptionFloats>(key))
+            config.set_printer_setting(printer_name, key, opt->serialize());
     if (auto *opt = project_config.option<ConfigOptionStrings>("filament_mixed_components"))
         config.set_printer_setting(printer_name, "filament_mixed_components", boost::algorithm::join(opt->values, "|"));
     if (auto *opt = project_config.option<ConfigOptionStrings>("filament_mixed_sublayer_ratios"))
@@ -4387,6 +4402,8 @@ void PresetBundle::set_num_filaments(unsigned int n, std::string new_color)
     filament_nozzle_map->values.resize(n, 0);
     filament_volume_map->values.resize(n, static_cast<int>(NozzleVolumeType::nvtStandard));
     ams_multi_color_filment.resize(n);
+    for (const char* key : {"filament_spool_cost", "filament_spool_density"})
+        project_config.option<ConfigOptionFloats>(key, true)->values.resize(n, 0.);
 
     resize_mixed_filament_metadata(project_config, old_slot_count, n);
 
@@ -4459,6 +4476,8 @@ void PresetBundle::update_num_filaments(unsigned int to_del_flament_id)
     erase_or_resize(filament_multi_color->values);
     erase_or_resize(filament_color_type->values);
     erase_or_resize(ams_multi_color_filment);
+    for (const char* key : {"filament_spool_cost", "filament_spool_density"})
+        erase_or_resize(project_config.option<ConfigOptionFloats>(key, true)->values);
 
     // Mixed-color metadata. Component IDs reference other slots by 1-based index, so a deleted
     // *physical* filament must be remapped out of every mix before the arrays themselves shrink.
@@ -6498,6 +6517,11 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
         // and filaments, only the plate/bed geometry keys cross over (the receiver must not
         // inherit the author's filament/purge data).
         const bool keep_filament_data = is_published || keep_printer_and_filaments_only;
+        // Orca: the project's filaments replace the slots, so the spools set for the old ones no longer
+        // apply; a project saved without spools (older ones too) has none.
+        if (!keep_filament_data)
+            for (const char* key : {"filament_spool_cost", "filament_spool_density"})
+                this->project_config.set_key_value(key, new ConfigOptionFloats{0.});
         this->project_config.apply_only(config, keep_filament_data ? s_project_options_published : s_project_options);
         // Older projects inherit one-element mixed defaults, regardless of their filament count.
         if (!keep_filament_data)
@@ -9006,7 +9030,24 @@ void PresetBundle::set_filament_preset(size_t idx, const std::string &name)
         BOOST_LOG_TRIVIAL(warning) << boost::format("Warning: set_filament_preset out of range %1% - %2%") % idx % filament_presets.size();
         return;
     }
-    filament_presets[idx] = Preset::remove_suffix_modified(name);
+    const std::string new_name = Preset::remove_suffix_modified(name);
+    // Orca: a slot given another preset no longer holds the Spoolman spool it was set for.
+    if (filament_presets[idx] != new_name)
+        set_filament_spool(idx, 0., 0.);
+    filament_presets[idx] = new_name;
+}
+
+void PresetBundle::set_filament_spool(size_t idx, double cost, double density)
+{
+    for (const auto &[key, value] : {std::pair{"filament_spool_cost", cost}, std::pair{"filament_spool_density", density}}) {
+        std::vector<double> &values = project_config.option<ConfigOptionFloats>(key, true)->values;
+        if (idx >= values.size()) {
+            if (value <= 0.)
+                continue;
+            values.resize(std::max(idx + 1, filament_presets.size()), 0.);
+        }
+        values[idx] = std::max(value, 0.);
+    }
 }
 
 void PresetBundle::set_default_suppressed(bool default_suppressed)

@@ -1289,6 +1289,43 @@ TEST_CASE("The first filament start G-code on Bambu Lab printers gets the layer 
     CHECK(gcode.find("\n; Start -1 ") != std::string::npos);
 }
 
+TEST_CASE("A filament slot with a Spoolman spool is costed and weighed with the spool's price and density", "[Print]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "filament_density", "1.25" },
+        { "filament_cost",    "20" },
+    });
+    const auto slice = [](DynamicPrintConfig config) {
+        Print print;
+        Model model;
+        init_print({ cube(20) }, print, model, config);
+        Slic3r::Test::gcode(print);
+        DynamicConfig stats = print.print_statistics().config();
+        return std::pair{ stats.opt_float("total_weight"), stats.opt_float("total_cost") };
+    };
+    const auto [preset_weight, preset_cost] = slice(config);
+    REQUIRE(preset_weight > 0.);
+    // cost = weight in kg * price per kg
+    CHECK_THAT(preset_cost, Catch::Matchers::WithinRel(preset_weight * 0.001 * 20., 0.01));
+
+    SECTION("a spool's price and density replace the preset's") {
+        config.set_deserialize_strict({
+            { "filament_spool_cost",    "50" },
+            { "filament_spool_density", "2.5" },
+        });
+        const auto [weight, cost] = slice(config);
+        CHECK_THAT(weight, Catch::Matchers::WithinRel(preset_weight * 2., 0.01));
+        CHECK_THAT(cost, Catch::Matchers::WithinRel(weight * 0.001 * 50., 0.01));
+    }
+    SECTION("a slot without a spool keeps the preset's") {
+        config.set_deserialize_strict({ { "filament_spool_cost", "0" }, { "filament_spool_density", "0" } });
+        const auto [weight, cost] = slice(config);
+        CHECK_THAT(weight, Catch::Matchers::WithinRel(preset_weight, 0.001));
+        CHECK_THAT(cost, Catch::Matchers::WithinRel(preset_cost, 0.001));
+    }
+}
+
 // The final print statistics are known only after the whole G-code is generated, yet every custom G-code,
 // the file header included, gets the same values as filename_format.
 TEST_CASE("Print statistics in custom G-code match the final print statistics", "[Print][Regression]")
