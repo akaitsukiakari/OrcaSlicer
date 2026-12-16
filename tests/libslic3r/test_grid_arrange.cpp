@@ -238,6 +238,57 @@ TEST_CASE("The grid arranger centers a bed's items on the alignment point", "[Gr
     CHECK_THAT(center.y(), WithinAbs(100., 1.));
 }
 
+TEST_CASE("The grid arranger moves a bed's items as near the alignment point as they can go", "[GridArrange]")
+{
+    // A wide obstacle in the middle stops every straight move from the corner to the center.
+    ArrangePolygon obstacle = item(rectangle(120, 120));
+    obstacle.translation    = Vec2crd(scaled(40.), scaled(40.));
+    obstacle.bed_idx        = 0;
+    obstacle.is_virt_object = true;
+    obstacle.is_wipe_tower  = true;
+
+    ArrangePolygons items{item(rectangle(40, 20))};
+    arrange(items, {obstacle}, bed(200, 200), grid_params());
+
+    REQUIRE(items[0].bed_idx == 0);
+    CHECK_THAT(overlap(items[0], obstacle), WithinAbs(0., no_area));
+    // Centered along one side of the obstacle rather than left in the corner.
+    const Vec2d center = unscaled(get_extents(placed(items[0])).center());
+    CHECK(std::min(std::abs(center.x() - 100.), std::abs(center.y() - 100.)) < 1.);
+}
+
+TEST_CASE("The grid arranger keeps tall items out of the rod's span of a compacted prime tower", "[GridArrange]")
+{
+    // The tower's zone spans Y 120..150; its polygon was grown 10 mm past it.
+    ArrangePolygon tower = item(rectangle(50, 50));
+    tower.translation    = Vec2crd(scaled(10.), scaled(110.));
+    tower.bed_idx        = 0;
+    tower.is_virt_object = true;
+    tower.is_wipe_tower  = true;
+
+    ArrangeParams params           = grid_params();
+    params.compacted_tower_growth  = scaled(10.);
+    params.clearance_height_to_rod = 26.f;
+    params.clearance_dist_to_rod   = 41.f;
+
+    ArrangePolygons items;
+    for (int i = 0; i < 8; ++i) {
+        items.push_back(item(rectangle(20, 20)));
+        items.back().height = i % 2 ? 50. : 10.;
+    }
+    arrange(items, {tower}, bed(270, 270), params);
+
+    for (const ArrangePolygon &ap : items) {
+        REQUIRE(ap.bed_idx == 0);
+        CHECK_THAT(overlap(ap, tower), WithinAbs(0., no_area));
+        if (ap.height > params.clearance_height_to_rod) {
+            const BoundingBox bb = get_extents(placed(ap));
+            const double      y0 = unscaled<double>(bb.min.y()), y1 = unscaled<double>(bb.max.y());
+            CHECK((y1 <= 120. - 41. + EPSILON || y0 >= 150. + 41. - EPSILON));
+        }
+    }
+}
+
 TEST_CASE("The grid arranger leaves sequential printing and belt printers to the classic arranger", "[GridArrange]")
 {
     ArrangeParams params = grid_params();

@@ -161,7 +161,7 @@ void FillBedJob::prepare()
                 ap.translation(Y) += bed_stride_y(m_plater) * (cur_plate_index / plate_cols);
                 fixed.emplace_back(std::move(ap));
             }
-            if (move_wipe_tower_to_corner(*wt, fixed, m_bedpts))
+            if (move_wipe_tower_to_corner(*wt, fixed, m_bedpts, params.compacted_tower_growth))
                 m_moved_wipe_tower = std::make_pair(cur_plate_index, unscaled(wt->translation));
         }
         m_unselected.emplace_back(std::move(*wt));

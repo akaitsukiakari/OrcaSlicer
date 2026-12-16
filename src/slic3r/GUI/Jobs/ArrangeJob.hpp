@@ -141,8 +141,10 @@ std::optional<arrangement::ArrangePolygon> get_wipe_tower_arrangepoly(const Plat
 // Objects get packed around the prime tower, so a tower left mid-plate breaks up their rows.
 // Moves `tower`, as the arranger sees it on the plate-local `bed`, to the corner of the bed
 // nearest to it where it is clear of the items of `fixed` on its bed. Returns false and leaves
-// it in place when no corner is clear.
-bool move_wipe_tower_to_corner(arrangement::ArrangePolygon &tower, const arrangement::ArrangePolygons &fixed, const Points &bed);
+// it in place when no corner is clear. growth is how far (scaled) the tower's polygon was grown
+// past the tower, as ArrangeParams::compacted_tower_growth gives it.
+bool move_wipe_tower_to_corner(arrangement::ArrangePolygon &tower, const arrangement::ArrangePolygons &fixed, const Points &bed,
+                               coord_t growth);
 // Saves the prime tower position of a plate, in the plate's coordinates.
 void set_wipe_tower_position(int plate_idx, const Vec2d &pos);
 
