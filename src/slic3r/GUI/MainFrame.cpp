@@ -16,6 +16,7 @@
 #include "slic3r/GUI/GLToolbar.hpp"
 #include "libslic3r/Preset.hpp"
 #include <functional>
+#include <climits>
 #include <memory>
 #include <set>
 #include <wx/busycursor.h>
@@ -4724,6 +4725,7 @@ void MainFrame::add_to_recent_projects(const wxString& filename)
     if (wxFileExists(filename))
     {
         m_recent_projects.AddFileToHistory(filename);
+        m_pinned_project_info.erase(filename); // the history now holds its fresh thumbnail
         std::vector<std::string> recent_projects;
         size_t count = m_recent_projects.GetCount();
         for (size_t i = 0; i < count; ++i)
@@ -4802,26 +4804,83 @@ inline void MainFrame::FileHistory::SetMaxFiles(int max)
 
 void MainFrame::get_recent_projects(boost::property_tree::wptree &tree, int images)
 {
-    for (size_t i = 0; i < m_recent_projects.GetCount(); ++i) {
+    auto add_item = [&tree](const std::wstring& proj, bool published, bool pinned, const std::function<std::wstring()>& thumbnail) {
         boost::property_tree::wptree item;
-        std::wstring proj = m_recent_projects.GetHistoryFile(i).ToStdWstring();
         item.put(L"project_name", proj.substr(proj.find_last_of(L"/\\") + 1));
         item.put(L"path", proj);
-        item.put(L"published", m_recent_projects.GetPublished(i) ? L"1" : L"0");
+        item.put(L"published", published ? L"1" : L"0");
+        item.put(L"pinned", pinned ? L"1" : L"0");
         boost::system::error_code ec;
         std::time_t t = boost::filesystem::last_write_time(proj, ec);
         if (!ec) {
             std::wstring time = wxDateTime(t).FormatISOCombined(' ').ToStdWstring();
             item.put(L"time", time);
-            if (i <= images) {
-                auto thumbnail = m_recent_projects.GetThumbnailUrl(i);
-                if (!thumbnail.empty()) item.put(L"image", thumbnail);
+            if (thumbnail) {
+                auto url = thumbnail();
+                if (!url.empty()) item.put(L"image", url);
             }
         } else {
             item.put(L"time", _L("File is missing"));
         }
         tree.push_back({L"", item});
+    };
+
+    // Orca: pinned projects first, in the order they were pinned, then the recents that are not pinned.
+    std::vector<wxString> pinned;
+    for (const std::string& path : wxGetApp().app_config->get_pinned_projects())
+        pinned.push_back(from_u8(path));
+    auto is_pinned = [&pinned](const wxString& file) {
+        return std::any_of(pinned.begin(), pinned.end(), [&file](const wxString& p) { return wxFileName(p).SameAs(wxFileName(file)); });
+    };
+
+    for (const wxString& proj : pinned) {
+        int idx = -1;
+        for (size_t i = 0; i < m_recent_projects.GetCount(); ++i)
+            if (wxFileName(m_recent_projects.GetHistoryFile(i)).SameAs(wxFileName(proj))) {
+                idx = int(i);
+                break;
+            }
+        if (idx >= 0) {
+            add_item(proj.ToStdWstring(), m_recent_projects.GetPublished(idx), true, [this, idx] { return m_recent_projects.GetThumbnailUrl(idx); });
+            continue;
+        }
+        // Not in the recents any more: read the thumbnail from the file once and keep it.
+        auto it = m_pinned_project_info.find(proj);
+        if (it == m_pinned_project_info.end() && wxFileExists(proj))
+            it = m_pinned_project_info.emplace(proj, std::make_pair(bbs_3mf_get_thumbnail(into_u8(proj).c_str()), bbs_3mf_is_published(into_u8(proj)))).first;
+        const bool published = it != m_pinned_project_info.end() && it->second.second;
+        add_item(proj.ToStdWstring(), published, true, [it, this]() -> std::wstring {
+            if (it == m_pinned_project_info.end() || it->second.first.empty())
+                return L"";
+            return L"data:image/png;base64," + wxBase64Encode(it->second.first.data(), it->second.first.size()).ToStdWstring();
+        });
     }
+
+    for (size_t i = 0; i < m_recent_projects.GetCount(); ++i) {
+        const wxString proj = m_recent_projects.GetHistoryFile(i);
+        if (is_pinned(proj))
+            continue;
+        std::function<std::wstring()> thumbnail;
+        if (i <= size_t(images)) // as before: -1 wraps to "all"
+            thumbnail = [this, i] { return m_recent_projects.GetThumbnailUrl(i); };
+        add_item(proj.ToStdWstring(), m_recent_projects.GetPublished(i), false, thumbnail);
+    }
+}
+
+void MainFrame::pin_recent_project(wxString const &filename, bool pin)
+{
+    std::vector<std::string> pinned = wxGetApp().app_config->get_pinned_projects();
+    auto it = std::find_if(pinned.begin(), pinned.end(), [&filename](const std::string& p) { return wxFileName(from_u8(p)).SameAs(wxFileName(filename)); });
+    if (pin && it == pinned.end())
+        pinned.push_back(into_u8(filename));
+    else if (!pin && it != pinned.end()) {
+        m_pinned_project_info.erase(from_u8(*it));
+        pinned.erase(it);
+    } else
+        return;
+    wxGetApp().app_config->set_pinned_projects(pinned);
+    if (WebViewPanel* home = WebViewPanel::if_built())
+        home->SendRecentList(INT_MAX);
 }
 
 void MainFrame::open_recent_project(size_t file_id, wxString const & filename)

@@ -983,6 +983,10 @@ void ActionRegistry::materialize_recent_project_actions()
     // app_config stores recents oldest-first; the Speed Dial shows newest-first.
     std::vector<std::string> recents = wxGetApp().app_config->get_recent_projects();
     std::reverse(recents.begin(), recents.end());
+    // Orca: pinned projects stay openable from here after they drop out of the recents.
+    for (const std::string& path : wxGetApp().app_config->get_pinned_projects())
+        if (std::find(recents.begin(), recents.end(), path) == recents.end())
+            recents.push_back(path);
 
     std::unordered_set<std::string> seen;
     for (const std::string& path : recents) {

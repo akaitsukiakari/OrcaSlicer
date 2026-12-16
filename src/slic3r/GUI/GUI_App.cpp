@@ -5825,6 +5825,20 @@ std::string GUI_App::handle_web_request(std::string cmd)
                     }
                 }
             }
+            else if (command_str.compare("homepage_pin_recentfile") == 0) {
+                if (root.get_child_optional("data") != boost::none) {
+                    pt::ptree                    data_node = root.get_child("data");
+                    boost::optional<std::string> path      = data_node.get_optional<std::string>("path");
+                    const bool                   pin       = data_node.get<bool>("pin", true);
+                    if (path.has_value() && mainframe) {
+                        wxString filename = from_u8(path.value());
+                        CallAfter([this, filename, pin] {
+                            if (mainframe)
+                                mainframe->pin_recent_project(filename, pin);
+                        });
+                    }
+                }
+            }
             else if (command_str.compare("homepage_delete_all_recentfile") == 0) {
                 this->request_remove_project("");
             }

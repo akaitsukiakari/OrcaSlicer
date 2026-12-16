@@ -90,6 +90,10 @@ static json home_page_strings()
         {"clear_all", _u8L("Clear all")},
         {"remove", _u8L("Remove")},
         {"show_in_folder", _u8L("Show in folder")},
+        // TRN Tooltip of the pin button on a recent project card on the home page.
+        {"pin_to_top", _u8L("Pin to top")},
+        // TRN Tooltip of the pin button on a pinned project card on the home page.
+        {"unpin", _u8L("Unpin")},
     };
 }
 

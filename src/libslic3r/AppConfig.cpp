@@ -1534,10 +1534,11 @@ std::string AppConfig::get_last_dir() const
     return std::string();
 }
 
-std::vector<std::string> AppConfig::get_recent_projects() const
+// A section holding an ordered list of paths under zero-padded keys "001", "002", ...
+std::vector<std::string> AppConfig::get_path_list(const std::string& section) const
 {
     std::vector<std::string> ret;
-    const auto it = m_storage.find("recent_projects");
+    const auto it = m_storage.find(section);
     if (it != m_storage.end())
     {
         for (const std::map<std::string, std::string>::value_type& item : it->second)
@@ -1548,20 +1549,29 @@ std::vector<std::string> AppConfig::get_recent_projects() const
     return ret;
 }
 
-void AppConfig::set_recent_projects(const std::vector<std::string>& recent_projects)
+void AppConfig::set_path_list(const std::string& section, const std::vector<std::string>& paths)
 {
-    auto it = m_storage.find("recent_projects");
-    if (it == m_storage.end())
-        it = m_storage.insert(std::map<std::string, std::map<std::string, std::string>>::value_type("recent_projects", std::map<std::string, std::string>())).first;
-
-    it->second.clear();
-    for (unsigned int i = 0; i < (unsigned int)recent_projects.size(); ++i)
+    auto& list = m_storage[section];
+    list.clear();
+    for (unsigned int i = 0; i < (unsigned int)paths.size(); ++i)
     {
         auto n = std::to_string(i + 1);
         if (n.length() == 1) n = "00" + n;
         else if (n.length() == 2) n = "0" + n;
-        it->second[n] = recent_projects[i];
+        list[n] = paths[i];
     }
+}
+
+std::vector<std::string> AppConfig::get_recent_projects() const { return get_path_list("recent_projects"); }
+
+void AppConfig::set_recent_projects(const std::vector<std::string>& recent_projects) { set_path_list("recent_projects", recent_projects); }
+
+std::vector<std::string> AppConfig::get_pinned_projects() const { return get_path_list("pinned_projects"); }
+
+void AppConfig::set_pinned_projects(const std::vector<std::string>& pinned_projects)
+{
+    set_path_list("pinned_projects", pinned_projects);
+    m_dirty = true;
 }
 
 void AppConfig::set_mouse_device(const std::string& name, double translation_speed, double translation_deadzone,
