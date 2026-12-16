@@ -1238,6 +1238,18 @@ wxString PlaterPresetComboBox::get_preset_name(const Preset& preset)
 
 // Only the compatible presets are shown.
 // If an incompatible preset is selected, it is shown as well.
+// A slot holding a Spoolman spool is costed with the spool's price, not the preset's.
+wxString PlaterPresetComboBox::spool_price_tip() const
+{
+    if (m_type != Preset::TYPE_FILAMENT || m_filament_idx < 0)
+        return {};
+    const auto* cost = wxGetApp().preset_bundle->project_config.option<ConfigOptionFloats>("filament_spool_cost");
+    if (!cost || m_filament_idx >= int(cost->values.size()) || cost->values[m_filament_idx] <= 0.)
+        return {};
+    // TRN %1% is a price per kilogram of filament, in the user's currency.
+    return "\n" + format_wxstr(_L("Price from its Spoolman spool: %1%/kg"), wxString::Format("%.2f", cost->values[m_filament_idx]));
+}
+
 void PlaterPresetComboBox::update()
 {
     if (m_type == Preset::TYPE_FILAMENT &&
@@ -1620,12 +1632,8 @@ void PlaterPresetComboBox::update()
     }
     Thaw();
 
-    // Orca: a slot holding a Spoolman spool is costed with the spool's price, not the preset's.
-    if (m_type == Preset::TYPE_FILAMENT && m_filament_idx >= 0 && !tooltip.IsEmpty())
-        if (const auto* cost = wxGetApp().preset_bundle->project_config.option<ConfigOptionFloats>("filament_spool_cost");
-            cost && m_filament_idx < int(cost->values.size()) && cost->values[m_filament_idx] > 0.)
-            // TRN %1% is a price per kilogram of filament, in the user's currency.
-            tooltip += "\n" + format_wxstr(_L("Price from its Spoolman spool: %1%/kg"), wxString::Format("%.2f", cost->values[m_filament_idx]));
+    if (!tooltip.IsEmpty())
+        tooltip += spool_price_tip();
 
     if (!tooltip.IsEmpty()) {
 #ifdef __WXMSW__

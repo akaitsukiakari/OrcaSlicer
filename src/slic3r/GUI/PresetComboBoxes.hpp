@@ -250,6 +250,9 @@ public:
     void item_picked(int item);
     void update_badge_according_flag();
     void set_sync_badge(bool show);
+    // Orca: "\nPrice from its Spoolman spool: X/kg" when the slot holds a Spoolman spool, else empty.
+    // Appended to every tooltip the slot's selector gets.
+    wxString spool_price_tip() const;
 
     FilamentColor get_cur_color_info();
     void show_default_color_picker();

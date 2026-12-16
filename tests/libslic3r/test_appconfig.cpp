@@ -341,6 +341,154 @@ TEST_CASE("A configuration without the checksum line loads", "[AppConfig][Regres
     CHECK(config.get("k") == "v");
 }
 
+// Several instances share one configuration file, each loading it at start and saving it now and then.
+namespace {
+AppConfig loaded_instance()
+{
+    AppConfig config;
+    REQUIRE(config.load().empty());
+    return config;
+}
+} // namespace
+
+TEST_CASE("Saving keeps the settings another instance changed", "[AppConfig][Instances]")
+{
+    ScopedDataDir data_dir("instances-settings");
+    save_main_thread_id();
+    {
+        AppConfig first;
+        first.set("shared", "start");
+        first.set("erased", "here");
+        first.set("presets", "machine", "Printer A");
+        first.save();
+    }
+    AppConfig a = loaded_instance();
+    AppConfig b = loaded_instance();
+
+    a.set("only_a", "1");
+    a.set("shared", "from a");
+    a.set("presets", "machine", "Printer B");
+    a.erase("app", "erased");
+    a.save();
+    b.set("only_b", "2");
+    b.save();
+
+    AppConfig reloaded = loaded_instance();
+    CHECK(reloaded.get("only_a") == "1");
+    CHECK(reloaded.get("only_b") == "2");
+    // b never touched these, so a's changes stand
+    CHECK(reloaded.get("shared") == "from a");
+    CHECK(reloaded.get("presets", "machine") == "Printer B");
+    CHECK_FALSE(reloaded.has("app", "erased"));
+
+    SECTION("the instance that saves last wins a setting both changed") {
+        b.set("shared", "from b");
+        b.save();
+        CHECK(loaded_instance().get("shared") == "from b");
+    }
+    SECTION("an instance's later save keeps the other's changes too") {
+        b.set("only_b", "3");
+        b.save();
+        AppConfig again = loaded_instance();
+        CHECK(again.get("only_a") == "1");
+        CHECK(again.get("only_b") == "3");
+        CHECK(again.get("shared") == "from a");
+    }
+}
+
+TEST_CASE("Saving keeps the projects another instance opened, pinned or removed", "[AppConfig][Instances]")
+{
+    ScopedDataDir data_dir("instances-projects");
+    save_main_thread_id();
+    {
+        AppConfig first;
+        first.set_recent_projects({"old.3mf", "older.3mf"});
+        first.set_pinned_projects({"pinned.3mf"});
+        first.save();
+    }
+    AppConfig a = loaded_instance();
+    AppConfig b = loaded_instance();
+
+    SECTION("pins and recents from both instances survive") {
+        a.set_pinned_projects({"pinned.3mf", "a.3mf"});
+        a.set_recent_projects({"a.3mf", "old.3mf", "older.3mf"});
+        a.save();
+        b.set_pinned_projects({"pinned.3mf", "b.3mf"});
+        b.set_recent_projects({"b.3mf", "old.3mf", "older.3mf"});
+        b.save();
+
+        AppConfig reloaded = loaded_instance();
+        CHECK(reloaded.get_pinned_projects() == std::vector<std::string>{"pinned.3mf", "b.3mf", "a.3mf"});
+        CHECK(reloaded.get_recent_projects() == std::vector<std::string>{"b.3mf", "old.3mf", "older.3mf", "a.3mf"});
+    }
+    SECTION("an unpin or Clear all is not undone by the other instance") {
+        a.set_pinned_projects({});
+        a.set_recent_projects({});
+        a.save();
+        b.set("unrelated", "1");
+        b.save();
+
+        AppConfig reloaded = loaded_instance();
+        CHECK(reloaded.get_pinned_projects().empty());
+        CHECK(reloaded.get_recent_projects().empty());
+    }
+    SECTION("the merged recent list keeps to the maximum count") {
+        a.set("max_recent_count", "3");
+        a.set_recent_projects({"a1.3mf", "a2.3mf", "old.3mf"});
+        a.save();
+        b.set("max_recent_count", "3");
+        b.set_recent_projects({"b1.3mf", "old.3mf", "older.3mf"});
+        b.save();
+        CHECK(loaded_instance().get_recent_projects() == std::vector<std::string>{"b1.3mf", "old.3mf", "a1.3mf"});
+    }
+}
+
+TEST_CASE("An instance picks up the projects another instance saved", "[AppConfig][Instances]")
+{
+    ScopedDataDir data_dir("instances-refresh");
+    save_main_thread_id();
+    {
+        AppConfig first;
+        first.set_recent_projects({"old.3mf"});
+        first.save();
+    }
+    AppConfig a = loaded_instance();
+    AppConfig b = loaded_instance();
+    CHECK_FALSE(b.refresh_path_lists());
+
+    a.set_pinned_projects({"a.3mf"});
+    a.set_recent_projects({"a.3mf", "old.3mf"});
+    a.save();
+
+    REQUIRE(b.refresh_path_lists());
+    CHECK(b.get_pinned_projects() == std::vector<std::string>{"a.3mf"});
+    CHECK(b.get_recent_projects() == std::vector<std::string>{"a.3mf", "old.3mf"});
+    CHECK_FALSE(b.refresh_path_lists());
+
+    // What b now holds counts as its own: unpinning there sticks.
+    b.set_pinned_projects({});
+    b.save();
+    CHECK(loaded_instance().get_pinned_projects().empty());
+}
+
+TEST_CASE("An instance that never loaded the file adds to it rather than replacing it", "[AppConfig][Instances]")
+{
+    ScopedDataDir data_dir("instances-unloaded");
+    save_main_thread_id();
+    {
+        AppConfig first;
+        first.set("kept", "1");
+        first.save();
+    }
+    AppConfig fresh;
+    fresh.set("added", "2");
+    fresh.save();
+
+    AppConfig reloaded = loaded_instance();
+    CHECK(reloaded.get("kept") == "1");
+    CHECK(reloaded.get("added") == "2");
+}
+
 #ifdef _WIN32
 // Only Windows saves the checksum line, and a backup to restore a corrupted configuration from.
 TEST_CASE("A corrupted configuration is restored from a backup whose checksum matches", "[AppConfig]")

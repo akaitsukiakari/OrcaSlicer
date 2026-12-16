@@ -27,6 +27,7 @@
 #include <chrono>
 #include <map>
 #include <cstring>
+#include <cstdio>
 #include <utility>
 #include <vector>
 #include <stdexcept>
@@ -1084,23 +1085,17 @@ std::string AppConfig::load(bool read_only)
     // Override missing or keys with their defaults.
     this->set_defaults();
     m_dirty = false;
+    // Orca: what save() compares against to tell this instance's changes from another instance's.
+    // The file as read, so the defaults filled in above count as this instance's changes and get written.
+    m_saved_json = AppConfig::loading_path() == config_path() ? j.dump() : std::string();
     return "";
 }
 
-void AppConfig::save()
+// The whole configuration as save() writes it.
+std::string AppConfig::build_json()
 {
-    if (!is_main_thread_active()) {
-        BOOST_LOG_TRIVIAL(fatal) << "Calling AppConfig::save() from a worker thread!";
-        throw CriticalException("Calling AppConfig::save() from a worker thread!");
-    }
-
-    // The config is first written to a file with a PID suffix and then moved
-    // to avoid race conditions with multiple instances of Slic3r
-    const auto path = config_path();
-
     json j;
 
-    std::stringstream config_ss;
     if (m_mode == EAppMode::Editor)
         j["header"] = Slic3r::header_slic3r_generated();
     else
@@ -1228,11 +1223,185 @@ void AppConfig::save()
 
         j["local_machines"][local_machine.first] = m_json;
     }
-    const std::string config_str = j.dump(1, '\t');
-    if (write_config_file(path, config_str + "\n", config_str))
-        m_dirty = false;
+    return j.dump();
 }
 
+namespace {
+
+// Sections that hold ordered path lists under numbered keys ("001", "002", ...), which every instance edits.
+const char *const kPathListSections[] = {"recent_projects", "pinned_projects"};
+
+std::vector<std::string> path_list(const json &j, const char *section)
+{
+    std::vector<std::string> paths;
+    if (const auto it = j.find(section); it != j.end() && it->is_object())
+        for (const auto &item : it->items()) // nlohmann::json orders object keys, so "001" comes first
+            if (item.value().is_string())
+                paths.push_back(item.value().get<std::string>());
+    return paths;
+}
+
+void put_path_list(json &j, const char *section, const std::vector<std::string> &paths)
+{
+    if (paths.empty()) {
+        j.erase(section);
+        return;
+    }
+    json &list = j[section] = json::object();
+    for (size_t i = 0; i < paths.size(); ++i) {
+        char key[16];
+        snprintf(key, sizeof(key), "%03d", int(i + 1));
+        list[key] = paths[i];
+    }
+}
+
+// Keeps this instance's additions and removals and the other instances' ones. Items this instance
+// holds come first, in its order; items only the file on disk has follow.
+std::vector<std::string> merge_path_lists(const std::vector<std::string> &base, const std::vector<std::string> &ours,
+                                          const std::vector<std::string> &theirs)
+{
+    auto has = [](const std::vector<std::string> &list, const std::string &item) {
+        return std::find(list.begin(), list.end(), item) != list.end();
+    };
+    std::vector<std::string> merged;
+    for (const std::string &item : ours)
+        if (has(theirs, item) || !has(base, item)) // dropped on disk by another instance unless we added it
+            merged.push_back(item);
+    for (const std::string &item : theirs)
+        if (!has(ours, item) && !has(base, item)) // added by another instance; skip what we removed
+            merged.push_back(item);
+    return merged;
+}
+
+// Three-way merge of the configuration this instance last saved or loaded (base), the one it holds now
+// (ours) and the one on disk (theirs): what this instance added, changed or erased wins, everything else
+// keeps the state on disk. Objects merge key by key; any other value is replaced whole.
+json merge_config_json(const json *base, const json &ours, const json &theirs)
+{
+    if (!ours.is_object() || !theirs.is_object())
+        return base != nullptr && *base == ours ? theirs : ours;
+    if (base != nullptr && !base->is_object())
+        base = nullptr;
+    json merged = json::object();
+    for (const auto &item : ours.items()) {
+        const json *base_value = nullptr;
+        if (base != nullptr)
+            if (const auto it_base = base->find(item.key()); it_base != base->end())
+                base_value = &*it_base;
+        const auto it_theirs = theirs.find(item.key());
+        if (it_theirs != theirs.end())
+            merged[item.key()] = merge_config_json(base_value, item.value(), *it_theirs);
+        else if (base_value == nullptr || *base_value != item.value())
+            merged[item.key()] = item.value(); // ours, unless another instance erased what we left alone
+    }
+    for (const auto &item : theirs.items())
+        if (!ours.contains(item.key()) && (base == nullptr || !base->contains(item.key())))
+            merged[item.key()] = item.value(); // added by another instance; skip what we erased
+    return merged;
+}
+
+// The JSON of a configuration file, without the checksum line. False when there is no file or it does not parse.
+bool read_config_json(const std::string &path, json &out)
+{
+    try {
+        boost::nowide::ifstream ifs(path);
+        if (!ifs.is_open())
+            return false;
+        // Parses the leading JSON value only, so the checksum line Windows appends is ignored.
+        ifs >> out;
+        return out.is_object();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+size_t max_recent_count(const json &config)
+{
+    try {
+        if (const auto app = config.find("app"); app != config.end() && app->is_object())
+            if (const auto it = app->find("max_recent_count"); it != app->end() && it->is_string())
+                return size_t(std::max(0, std::stoi(it->get<std::string>())));
+    } catch (const std::exception &) {}
+    return 18;
+}
+
+// The merged lists of every path list section. The merge is symmetric but for the order: ours leads,
+// or the file's list with theirs_first.
+void merge_path_list_sections(const json &base, const json &ours, const json &theirs, json &merged, bool theirs_first = false)
+{
+    for (const char *section : kPathListSections) {
+        std::vector<std::string> paths = theirs_first ?
+            merge_path_lists(path_list(base, section), path_list(theirs, section), path_list(ours, section)) :
+            merge_path_lists(path_list(base, section), path_list(ours, section), path_list(theirs, section));
+        if (strcmp(section, "recent_projects") == 0 && paths.size() > max_recent_count(ours))
+            paths.resize(max_recent_count(ours));
+        put_path_list(merged, section, paths);
+    }
+}
+
+} // namespace
+
+void AppConfig::save()
+{
+    if (!is_main_thread_active()) {
+        BOOST_LOG_TRIVIAL(fatal) << "Calling AppConfig::save() from a worker thread!";
+        throw CriticalException("Calling AppConfig::save() from a worker thread!");
+    }
+
+    // The config is first written to a file with a PID suffix and then moved
+    // to avoid race conditions with multiple instances of Slic3r
+    const auto path = config_path();
+
+    const std::string ours_text = build_json();
+    json ours = json::parse(ours_text);
+    json merged = ours;
+
+    // Orca: several instances share the file. Write only what this instance changed since it last loaded or
+    // saved, on top of the file as it is now, so another instance's changes survive. Held until written.
+    InstanceLock instance_lock(lock_path());
+    json theirs;
+    if (read_config_json(path, theirs)) {
+        json base = m_saved_json.empty() ? json() : json::parse(m_saved_json, nullptr, false);
+        const json *base_ptr = base.is_object() ? &base : nullptr;
+        merged = merge_config_json(base_ptr, ours, theirs);
+        merge_path_list_sections(base_ptr ? base : json::object(), ours, theirs, merged);
+        merged["header"] = ours["header"];
+    }
+
+    const std::string config_str = merged.dump(1, '\t');
+    if (write_config_file(path, config_str + "\n", config_str)) {
+        m_dirty = false;
+        m_saved_json = ours_text;
+    }
+}
+
+bool AppConfig::refresh_path_lists()
+{
+    InstanceLock instance_lock(lock_path());
+    json theirs;
+    if (!read_config_json(config_path(), theirs))
+        return false;
+    json ours = json::parse(build_json());
+    json base = m_saved_json.empty() ? json::object() : json::parse(m_saved_json, nullptr, false);
+    if (!base.is_object())
+        base = json::object();
+    json merged = json::object();
+    merge_path_list_sections(base, ours, theirs, merged, true); // the file's order: it is the newer state
+
+    bool changed = false;
+    for (const char *section : kPathListSections) {
+        const std::vector<std::string> paths = path_list(merged, section);
+        if (paths == path_list(ours, section))
+            continue;
+        changed = true;
+        set_path_list(section, paths);
+        // Now held by this instance, so a later save compares against the merged list.
+        put_path_list(base, section, paths);
+    }
+    if (changed)
+        m_saved_json = base.dump();
+    return changed;
+}
 #else
 
 std::string AppConfig::load(bool read_only)
@@ -1551,8 +1720,13 @@ std::vector<std::string> AppConfig::get_path_list(const std::string& section) co
 
 void AppConfig::set_path_list(const std::string& section, const std::vector<std::string>& paths)
 {
+    if (paths.empty()) {
+        m_dirty |= m_storage.erase(section) > 0;
+        return;
+    }
     auto& list = m_storage[section];
     list.clear();
+    m_dirty = true;
     for (unsigned int i = 0; i < (unsigned int)paths.size(); ++i)
     {
         auto n = std::to_string(i + 1);
@@ -1568,11 +1742,7 @@ void AppConfig::set_recent_projects(const std::vector<std::string>& recent_proje
 
 std::vector<std::string> AppConfig::get_pinned_projects() const { return get_path_list("pinned_projects"); }
 
-void AppConfig::set_pinned_projects(const std::vector<std::string>& pinned_projects)
-{
-    set_path_list("pinned_projects", pinned_projects);
-    m_dirty = true;
-}
+void AppConfig::set_pinned_projects(const std::vector<std::string>& pinned_projects) { set_path_list("pinned_projects", pinned_projects); }
 
 void AppConfig::set_mouse_device(const std::string& name, double translation_speed, double translation_deadzone,
                                  float rotation_speed, float rotation_deadzone, double zoom_speed, bool swap_yz, bool invert_x, bool invert_y, bool invert_z, bool invert_yaw, bool invert_pitch, bool invert_roll)
