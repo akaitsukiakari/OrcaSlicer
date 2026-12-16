@@ -303,6 +303,10 @@ struct Bed
     std::set<int> temp_types;
     std::set<int> extruders;
     bool          has_objects = false;
+    // With a prime tower compacted by "No sparse layers", the Y span of the tower's own zone,
+    // scaled: the rod sweeps it across the bed, so nothing taller than the rod clearance may
+    // come within clearance_dist_to_rod of it. Empty without such a tower.
+    std::optional<std::pair<coord_t, coord_t>> rod_span;
     // The items arranged onto this bed, with their rasters and origins.
     struct Placed
     {
@@ -394,6 +398,11 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                     Raster raster = rasterize(fixed_shape(ap, params), grid);
                     if (raster.empty())
                         continue;
+                    if (ap.is_wipe_tower && params.compacted_tower_growth >= 0) {
+                        // The tower's polygon was grown compacted_tower_growth past its zone.
+                        const BoundingBox bb = get_extents(ap.transformed_poly());
+                        bed.rod_span         = std::make_pair(bb.min.y() + params.compacted_tower_growth, bb.max.y() - params.compacted_tower_growth);
+                    }
                     if (ap.is_bed_exclusion)
                         bed.conditional.push_back({&ap, std::move(raster)});
                     else {
@@ -562,6 +571,34 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
         return best;
     };
 
+    // Whether a unit's items are taller than the rod clearance, so they keep out of the rod's
+    // span of a compacted prime tower, and the smallest gap they keep around them anyway.
+    const auto rod_bound = [&](const std::vector<size_t> &unit_items) -> std::optional<coord_t> {
+        if (params.compacted_tower_growth < 0)
+            return std::nullopt;
+        std::optional<coord_t> inflation;
+        for (size_t i : unit_items)
+            if (items[i].height > params.clearance_height_to_rod)
+                inflation = std::min(inflation.value_or(items[i].inflation), items[i].inflation);
+        return inflation;
+    };
+    // The rows a raster of such items, inflated by `inflation`, may not use on a bed, as the
+    // check of the classic arranger and the slicer put it: the items themselves keep
+    // clearance_dist_to_rod from the tower's zone in Y.
+    const auto rod_rows = [&](const Bed &bed, coord_t inflation) -> std::optional<std::pair<int, int>> {
+        if (!bed.rod_span)
+            return std::nullopt;
+        const double reach = std::max(0., scaled<double>(params.clearance_dist_to_rod) - double(inflation));
+        // Open at both ends, so an item may touch the band's edges.
+        return std::make_pair(grid.row(double(bed.rod_span->first) - reach + 1.), grid.row(double(bed.rod_span->second) + reach - 1.));
+    };
+    const auto in_rows = [](const Raster &raster, int cy, const std::pair<int, int> &rows_used) {
+        for (int ry = std::max(0, rows_used.first - cy); ry < raster.h && cy + ry <= rows_used.second; ++ry)
+            if (!raster.rows[ry].empty())
+                return true;
+        return false;
+    };
+
     int packed = 0;
     for (const Unit &unit : units) {
         if (params.stopcondition && params.stopcondition())
@@ -576,6 +613,8 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
             for (const Obstacle &o : bed.conditional)
                 if (bed_exclusion_applies(first, *o.ap))
                     conditional.push_back(&o);
+            const std::optional<coord_t>             rod_inflation = rod_bound(unit.items);
+            const std::optional<std::pair<int, int>> rod           = rod_inflation ? rod_rows(bed, *rod_inflation) : std::nullopt;
 
             // As many of the unit's items as fit on this bed, in one block, for each rotation;
             // a bed may take more than one block.
@@ -629,8 +668,8 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                         add_raster(block, r, x, y);
                     }
                     normalize(block);
-                    const auto clear = conditional.empty() ? std::function<bool(int, int)>() : [&](int cx, int cy) {
-                        return std::none_of(conditional.begin(), conditional.end(), [&](const Obstacle *o) {
+                    const auto clear = conditional.empty() && !rod ? std::function<bool(int, int)>() : [&](int cx, int cy) {
+                        return !(rod && in_rows(block, cy, *rod)) && std::none_of(conditional.begin(), conditional.end(), [&](const Obstacle *o) {
                             return rasters_overlap(block, cx, cy, o->raster, o->raster.ox, o->raster.oy);
                         });
                     };
@@ -695,22 +734,44 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
         for (const Raster &raster : bed.fixed)
             without.take(raster, raster.ox, raster.oy);
 
-        for (const double f : {1., 0.75, 0.5, 0.25}) {
-            const int sx = int(std::lround(dx * f)), sy = int(std::lround(dy * f));
-            const bool moves = std::all_of(bed.placed.begin(), bed.placed.end(), [&](const Bed::Placed &p) {
-                if (!without.fits(p.raster, p.cx + sx, p.cy + sy))
+        // Each item's rows to keep out of for a compacted tower's rod, if any.
+        std::vector<std::optional<std::pair<int, int>>> rod(bed.placed.size());
+        for (size_t i = 0; i < bed.placed.size(); ++i)
+            if (const std::optional<coord_t> inflation = rod_bound({bed.placed[i].item}))
+                rod[i] = rod_rows(bed, *inflation);
+
+        const auto moves = [&](int sx, int sy) {
+            for (size_t i = 0; i < bed.placed.size(); ++i) {
+                const Bed::Placed &p = bed.placed[i];
+                if (!without.fits(p.raster, p.cx + sx, p.cy + sy) || (rod[i] && in_rows(p.raster, p.cy + sy, *rod[i])))
                     return false;
                 const ArrangePolygon &ap = items[p.item];
-                return std::none_of(bed.conditional.begin(), bed.conditional.end(), [&](const Obstacle &o) {
-                    return bed_exclusion_applies(ap, *o.ap) && rasters_overlap(p.raster, p.cx + sx, p.cy + sy, o.raster, o.raster.ox, o.raster.oy);
-                });
-            });
-            if (moves) {
-                for (const Bed::Placed &p : bed.placed)
-                    items[p.item].translation += Vec2crd(coord_t(std::llround(sx * cell)), coord_t(std::llround(sy * cell)));
-                break;
+                if (std::any_of(bed.conditional.begin(), bed.conditional.end(), [&](const Obstacle &o) {
+                        return bed_exclusion_applies(ap, *o.ap) && rasters_overlap(p.raster, p.cx + sx, p.cy + sy, o.raster, o.raster.ox, o.raster.oy);
+                    }))
+                    return false;
             }
-        }
+            return true;
+        };
+
+        // The move that takes the group nearest the alignment point. Something in the way, such
+        // as a prime tower and the clearance around it, may stop the whole move, so shorter ones
+        // and ones along one axis further than the other are tried too.
+        constexpr int steps = 16;
+        std::optional<std::pair<int, int>> best;
+        long long                          best_dist = 0;
+        for (int i = steps; i >= 0; --i)
+            for (int j = steps; j >= 0; --j) {
+                const int       sx = int(std::lround(double(dx) * i / steps)), sy = int(std::lround(double(dy) * j / steps));
+                const long long ex = dx - sx, ey = dy - sy, dist = ex * ex + ey * ey;
+                if ((!best || dist < best_dist) && (sx != 0 || sy != 0) && moves(sx, sy)) {
+                    best      = std::make_pair(sx, sy);
+                    best_dist = dist;
+                }
+            }
+        if (best)
+            for (const Bed::Placed &p : bed.placed)
+                items[p.item].translation += Vec2crd(coord_t(std::llround(best->first * cell)), coord_t(std::llround(best->second * cell)));
     }
 }
 

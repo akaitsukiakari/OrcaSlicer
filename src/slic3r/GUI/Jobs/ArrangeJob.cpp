@@ -1472,21 +1472,29 @@ void ArrangeJob::move_wipe_towers_to_corners()
     const Points bed = get_bed_shape(*m_plater->config());
     for (const auto &[plate_idx, item_idx] : m_wipe_towers) {
         ArrangePolygon &tower = m_unselected[item_idx];
-        if (move_wipe_tower_to_corner(tower, m_unselected, bed))
+        if (move_wipe_tower_to_corner(tower, m_unselected, bed, params.compacted_tower_growth))
             m_moved_wipe_towers.emplace_back(plate_idx, unscaled(tower.translation));
     }
 }
 
-bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fixed, const Points &bed)
+bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fixed, const Points &bed, coord_t growth)
 {
     Polygons obstacles;
     for (const ArrangePolygon &item : fixed)
         if (&item != &tower && !item.is_wipe_tower && item.bed_idx == tower.bed_idx)
             append(obstacles, offset(item.transformed_poly().contour, float(scaled(WIPE_TOWER_MARGIN) + std::max<coord_t>(0, item.inflation))));
 
-    const BoundingBox tower_bb = get_extents(tower.transformed_poly());
-    const BoundingBox bed_bb   = get_extents(bed);
-    const Point       size     = tower_bb.size();
+    // The polygon of a tower compacted by "No sparse layers" reaches `growth` past the tower on
+    // every side, which keeps the objects away from the toolhead coming down to it. Only the tower
+    // itself has to go in the corner; the margin around it may hang off the plate.
+    const Polygon grown    = tower.transformed_poly().contour;
+    BoundingBox   tower_bb = get_extents(grown);
+    if (growth > 0) {
+        tower_bb.min += Point(growth, growth);
+        tower_bb.max -= Point(growth, growth);
+    }
+    const BoundingBox bed_bb = get_extents(bed);
+    const Point       size   = tower_bb.size();
     // The tower's position ranges, keeping the comfort margin from the plate edges where the
     // plate leaves room for it.
     auto anchors = [&bed_bb, &size](double margin) {
@@ -1503,7 +1511,11 @@ bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fix
     std::sort(corners.begin(), corners.end(), [&tower_bb](const Point &a, const Point &b) {
         return (a - tower_bb.min).cast<double>().squaredNorm() < (b - tower_bb.min).cast<double>().squaredNorm();
     });
-    const Polygon footprint = BoundingBox(Point::Zero(), size).polygon();
+    Polygon footprint = BoundingBox(Point::Zero(), size).polygon();
+    if (growth > 0) {
+        footprint = grown;
+        footprint.translate(-tower_bb.min);
+    }
     for (const Point &corner : corners)
         if (const std::optional<Point> anchor = nearest_clear_wipe_tower_anchor(BoundingBox(corner, corner), footprint, obstacles, corner)) {
             tower.translation += *anchor - tower_bb.min;
