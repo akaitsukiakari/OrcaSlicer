@@ -398,6 +398,9 @@ public:
     // Orca: projects pinned to the top of the home page's recent list; never evicted or cleared with the recents.
     std::vector<std::string> get_pinned_projects() const;
     void set_pinned_projects(const std::vector<std::string>& pinned_projects);
+    // Orca: merges the recent and pinned project lists that other instances saved into this one's.
+    // True when either list changed.
+    bool refresh_path_lists();
 
 	void set_mouse_device(const std::string& name, double translation_speed, double translation_deadzone, float rotation_speed, float rotation_deadzone, double zoom_speed, bool swap_yz, bool invert_x, bool invert_y, bool invert_z, bool invert_yaw, bool invert_pitch, bool invert_roll);
 	std::vector<std::string> get_mouse_device_names() const;
@@ -462,6 +465,7 @@ public:
 private:
     std::vector<std::string> get_path_list(const std::string& section) const;
     void set_path_list(const std::string& section, const std::vector<std::string>& paths);
+    std::string build_json();
 
 	template<typename T>
 	bool get_3dmouse_device_numeric_value(const std::string &device_name, const char *parameter_name, T &out) const
@@ -497,6 +501,8 @@ private:
 	// After a failed write, save_due() is false for the next ten seconds, so the
 	// idle handler does not repeat a hopeless write on every event.
 	std::chrono::steady_clock::time_point						m_retry_save_at{};
+	// Orca: the configuration as this instance last loaded or saved it (build_json()), empty if neither.
+	std::string													m_saved_json;
 	// Original version found in the ini file before it was overwritten
 	Semver                                                      m_orig_version;
 	// Whether the existing version is before system profiles & configuration updating

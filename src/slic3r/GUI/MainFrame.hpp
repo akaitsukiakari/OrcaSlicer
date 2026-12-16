@@ -520,6 +520,8 @@ public:
     void        remove_recent_project(size_t file_id, wxString const &filename);
     // Orca: pin a project to the top of the home page's recent list, or unpin it.
     void        pin_recent_project(wxString const &filename, bool pin);
+    // Orca: merge in the recent and pinned projects other instances saved, and show them.
+    void        refresh_recent_projects();
 
     void        technology_changed();
 

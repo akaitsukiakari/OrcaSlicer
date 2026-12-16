@@ -780,6 +780,9 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
             m_plater->on_activate();
         if (event.GetActive())
             wxGetApp().request_subscriptions_fetch();
+        // Orca: another instance may have opened or pinned projects while this one was in the background.
+        if (event.GetActive() && m_tabpanel != nullptr && m_tabpanel->GetSelectedPageName() == TAB_ID_HOME)
+            CallAfter([this] { refresh_recent_projects(); });
         event.Skip();
     });
 
@@ -1583,6 +1586,8 @@ void MainFrame::init_tabpanel() {
             if (WebViewPanel* home = WebViewPanel::if_built(); home && home->cloud_mode_active())
                 wxGetApp().request_subscriptions_fetch();
         m_last_selected_tab = m_tabpanel->GetSelectedPageName();
+        if (m_last_selected_tab == TAB_ID_HOME)
+            refresh_recent_projects(); // Orca: show what other instances opened or pinned
         if (panel == m_plater) {
             if (m_last_selected_tab == TAB_ID_PREPARE) {
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLVIEWTOOLBAR_3D));
@@ -4865,6 +4870,22 @@ void MainFrame::get_recent_projects(boost::property_tree::wptree &tree, int imag
             thumbnail = [this, i] { return m_recent_projects.GetThumbnailUrl(i); };
         add_item(proj.ToStdWstring(), m_recent_projects.GetPublished(i), false, thumbnail);
     }
+}
+
+void MainFrame::refresh_recent_projects()
+{
+    if (!wxGetApp().app_config->refresh_path_lists())
+        return;
+    // The recent list on disk changed: rebuild the history (and its menu and thumbnails) from it.
+    while (m_recent_projects.GetCount() > 0)
+        m_recent_projects.RemoveFileFromHistory(0);
+    std::vector<std::string> recent_projects = wxGetApp().app_config->get_recent_projects();
+    std::reverse(recent_projects.begin(), recent_projects.end());
+    for (const std::string& project : recent_projects)
+        m_recent_projects.AddFileToHistory(from_u8(project));
+    m_pinned_project_info.clear();
+    if (WebViewPanel* home = WebViewPanel::if_built())
+        home->SendRecentList(INT_MAX);
 }
 
 void MainFrame::pin_recent_project(wxString const &filename, bool pin)
