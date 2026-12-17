@@ -497,6 +497,10 @@ enum BrimType {
     btLeadingEdgeOnly,
 };
 
+// ORCA: the object brim settings a part may override in its own config. Brim.cpp reads them per group
+// of parts touching on the first layer; the region configs never see them.
+const std::vector<std::string>& part_brim_options();
+
 enum TimelapseType : int {
     tlTraditional = 0,
     tlSmooth

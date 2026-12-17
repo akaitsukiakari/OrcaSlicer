@@ -540,7 +540,7 @@ std::optional<Refusal> part_type_refusal(const Model& model, const Targets& targ
             parts.push_back(volume);
     const auto becomes = [&](const ModelVolume* volume) { return !subtype && is_precise_seam(to) && volume->is_precise_seam() ? volume->type() : to; };
 
-    if ((to == ModelVolumeType::SUPPORT_BLOCKER || to == ModelVolumeType::SUPPORT_ENFORCER || is_precise_seam(to)) &&
+    if ((to == ModelVolumeType::SUPPORT_BLOCKER || to == ModelVolumeType::SUPPORT_ENFORCER || to == ModelVolumeType::BRIM_ENFORCER || is_precise_seam(to)) &&
         std::any_of(parts.begin(), parts.end(), [](const ModelVolume* volume) { return volume->is_svg() || volume->is_text(); }))
         return Refusal{RefusalKind::Precondition, "text_part", L("A text or SVG part can only be a part, a negative part or a modifier.")};
     if (std::none_of(parts.begin(), parts.end(), [&](const ModelVolume* volume) { return volume->type() != becomes(volume); }))

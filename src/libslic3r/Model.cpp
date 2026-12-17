@@ -2999,7 +2999,8 @@ std::vector<int> ModelVolume::get_extruders() const
         || m_type == ModelVolumeType::NEGATIVE_VOLUME
         || m_type == ModelVolumeType::SUPPORT_BLOCKER
         || m_type == ModelVolumeType::SUPPORT_ENFORCER
-        || this->is_precise_seam()) // Precise Seam is non-printing helper geometry
+        || this->is_precise_seam() // Precise Seam is non-printing helper geometry
+        || this->is_brim_enforcer())
         return std::vector<int>();
 
     if (mmu_segmentation_facets.timestamp() != mmuseg_ts) {
@@ -3218,6 +3219,8 @@ ModelVolumeType ModelVolume::type_from_string(const std::string &s)
 		return ModelVolumeType::PRECISE_SEAM_NEUTRAL;
     if (s == "painted_modifier")
 		return ModelVolumeType::PAINTED_MODIFIER;
+    if (s == "brim_enforcer")
+		return ModelVolumeType::BRIM_ENFORCER;
     //assert(s == "0");
     // Default value if invalud type string received.
 	return ModelVolumeType::MODEL_PART;
@@ -3239,6 +3242,7 @@ std::string ModelVolume::type_to_string(const ModelVolumeType t)
 	case ModelVolumeType::PRECISE_SEAM_BLOCKED:  return "precise_seam_blocked";
 	case ModelVolumeType::PRECISE_SEAM_NEUTRAL:  return "precise_seam_neutral";
 	case ModelVolumeType::PAINTED_MODIFIER:      return "painted_modifier";
+	case ModelVolumeType::BRIM_ENFORCER:         return "brim_enforcer";
     default:
         assert(false);
         return "normal_part";

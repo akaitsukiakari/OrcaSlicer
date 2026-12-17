@@ -578,7 +578,7 @@ void ObjectDataViewModel::UpdateBitmapForNode(ObjectDataViewModelNode *node)
     bool is_volume_node = node->GetType() & itVolume;
     int  vol_type       = static_cast<int>(node->GetVolumeType());
     // Extended range to include Precise Seam modifier types
-    is_volume_node &= (vol_type >= int(ModelVolumeType::MODEL_PART) && vol_type <= int(ModelVolumeType::PAINTED_MODIFIER));
+    is_volume_node &= (vol_type >= int(ModelVolumeType::MODEL_PART) && vol_type <= int(ModelVolumeType::BRIM_ENFORCER));
 
     // An object's arrange lock, shown after its other icons.
     const ArrangeLock arrange_lock = (node->GetType() & itObject) && node->m_model_object != nullptr ? node->m_model_object->arrange_lock :

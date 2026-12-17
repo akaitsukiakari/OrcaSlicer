@@ -90,6 +90,7 @@ wxString volume_type_name(const ModelVolume& volume)
     case ModelVolumeType::SUPPORT_BLOCKER: return _L("Support Blocker");
     case ModelVolumeType::SUPPORT_ENFORCER: return _L("Support Enforcer");
     case ModelVolumeType::PAINTED_MODIFIER: return _L("Painted modifier");
+    case ModelVolumeType::BRIM_ENFORCER: return _L("Brim Enforcer");
     default: return volume.is_precise_seam() ? _L("Seam modifier") : _L("Part");
     }
 }

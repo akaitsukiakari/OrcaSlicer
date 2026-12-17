@@ -373,6 +373,8 @@ enum class ModelVolumeType : int {
     PRECISE_SEAM_NEUTRAL,
     // Settings modifier whose shape is painted on its host part, see docs/HLSD/painted-modifiers.md.
     PAINTED_MODIFIER,
+    // ORCA: not printed; its footprint on the first layer is filled with brim, see Brim.cpp.
+    BRIM_ENFORCER,
 };
 
 // Free functions for checking ModelVolumeType without a ModelVolume object.
@@ -1068,6 +1070,7 @@ public:
 	bool                is_support_blocker()    const { return m_type == ModelVolumeType::SUPPORT_BLOCKER; }
 	bool                is_support_modifier()   const { return m_type == ModelVolumeType::SUPPORT_BLOCKER || m_type == ModelVolumeType::SUPPORT_ENFORCER; }
 	bool                is_painted_modifier()   const { return m_type == ModelVolumeType::PAINTED_MODIFIER; }
+	bool                is_brim_enforcer()      const { return m_type == ModelVolumeType::BRIM_ENFORCER; }
 	// Overrides the settings of the regions it overlaps, by its mesh or by its paint.
 	bool                is_region_modifier()    const { return this->is_modifier() || this->is_painted_modifier(); }
 	// Check if this volume is any of the precise seam modifier subtypes

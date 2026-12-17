@@ -745,6 +745,7 @@ const char* volume_type_name(ModelVolumeType type)
     case ModelVolumeType::PARAMETER_MODIFIER: return "modifier";
     case ModelVolumeType::SUPPORT_BLOCKER: return "support_blocker";
     case ModelVolumeType::SUPPORT_ENFORCER: return "support_enforcer";
+    case ModelVolumeType::BRIM_ENFORCER: return "brim_enforcer";
     default: return "other";
     }
 }
@@ -752,7 +753,8 @@ const char* volume_type_name(ModelVolumeType type)
 ModelVolumeType volume_type_from_name(const std::string& name)
 {
     for (const ModelVolumeType type : {ModelVolumeType::MODEL_PART, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::PARAMETER_MODIFIER,
-                                       ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::PRECISE_SEAM_CENTER})
+                                       ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::BRIM_ENFORCER,
+                                       ModelVolumeType::PRECISE_SEAM_CENTER})
         if (name == volume_type_name(type))
             return type;
     return ModelVolumeType::INVALID;

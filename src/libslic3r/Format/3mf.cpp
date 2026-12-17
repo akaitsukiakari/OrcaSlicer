@@ -3199,12 +3199,12 @@ ModelVolumeType type_from_string(const std::string &s)
 
                             // stores volume's modifier field (legacy, to support old slicers)
                             // Readers with only the legacy flag still see helper geometry as a modifier.
-                            if (volume->is_modifier() || volume->is_precise_seam() || volume->is_painted_modifier())
+                            if (volume->is_modifier() || volume->is_precise_seam() || volume->is_painted_modifier() || volume->is_brim_enforcer())
                                 stream << "   <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << VOLUME_TYPE << "\" " << KEY_ATTR << "=\"" << MODIFIER_KEY << "\" " << VALUE_ATTR << "=\"1\"/>\n";
                             // This Prusa-format reader uses ParameterModifier, not Bambu's modifier_part.
                             // The base type overrides the legacy flag, so it must also be backward-compatible.
                             // Use the same spelling for ordinary modifiers, including a downgraded seam helper.
-                            const bool store_as_modifier = volume->is_modifier() || volume->is_precise_seam() || volume->is_painted_modifier();
+                            const bool store_as_modifier = volume->is_modifier() || volume->is_precise_seam() || volume->is_painted_modifier() || volume->is_brim_enforcer();
                             stream << "   <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << VOLUME_TYPE << "\" " << KEY_ATTR << "=\"" << VOLUME_TYPE_KEY << "\" " <<
                                 VALUE_ATTR << "=\"" << (store_as_modifier ? "ParameterModifier" : ModelVolume::type_to_string(volume->type())) << "\"/>\n";
                             if (volume->is_precise_seam())

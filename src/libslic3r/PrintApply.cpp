@@ -43,7 +43,7 @@
 
 namespace Slic3r {
 
-// Add or remove support and Precise Seam modifier ModelVolumes from model_object_dst to match the ModelVolumes of model_object_new
+// Add or remove support, Precise Seam and brim enforcer ModelVolumes from model_object_dst to match the ModelVolumes of model_object_new
 // in the exact order and with the same IDs.
 // Other volume types must already match model_object_new in the correct order.
 // Friend to ModelVolume to allow copying.
@@ -57,6 +57,8 @@ namespace Slic3r {
         old_volumes.emplace_back(ModelVolumeWithStatus(model_volume, false));
     auto model_volume_lower = [](const ModelVolumeWithStatus &mv1, const ModelVolumeWithStatus &mv2){ return mv1.first->id() <  mv2.first->id(); };
     auto model_volume_equal = [](const ModelVolumeWithStatus &mv1, const ModelVolumeWithStatus &mv2){ return mv1.first->id() == mv2.first->id(); };
+    // Non-printing helpers, which may switch between each other's types without a reslice.
+    auto is_helper = [](const ModelVolume *mv) { return mv->is_support_modifier() || mv->is_precise_seam() || mv->is_brim_enforcer(); };
     std::sort(old_volumes.begin(), old_volumes.end(), model_volume_lower);
     model_object_dst.volumes.clear();
     model_object_dst.volumes.reserve(model_object_new.volumes.size());
@@ -68,22 +70,19 @@ namespace Slic3r {
             assert(! it->second); // not consumed yet
             it->second = true;
             ModelVolume *model_volume_dst = const_cast<ModelVolume*>(it->first);
-            // Type may switch within support family, within precise_seam family, or between them.
-            assert((model_volume_dst->is_support_modifier() && model_volume_src->is_support_modifier()) ||
-                   (model_volume_dst->is_precise_seam()     && model_volume_src->is_precise_seam())     ||
-                   (model_volume_dst->is_support_modifier() && model_volume_src->is_precise_seam())     ||
-                   (model_volume_dst->is_precise_seam()     && model_volume_src->is_support_modifier()) ||
+            // Type may switch within or between the support, precise_seam and brim enforcer families.
+            assert((is_helper(model_volume_dst) && is_helper(model_volume_src)) ||
                    model_volume_dst->type() == model_volume_src->type());
             model_object_dst.volumes.emplace_back(model_volume_dst);
-            if (model_volume_dst->is_support_modifier() || model_volume_dst->is_precise_seam()) {
-                // Type may have been switched within or between support/precise_seam families.
+            if (is_helper(model_volume_dst)) {
+                // Type may have been switched within or between the helper families.
                 model_volume_dst->set_type(model_volume_src->type());
                 model_volume_dst->set_transformation(model_volume_src->get_transformation());
             }
             assert(model_volume_dst->get_matrix().isApprox(model_volume_src->get_matrix()));
         } else {
             // The volume was not found in the old list. Create a new copy.
-            assert(model_volume_src->is_support_modifier() || model_volume_src->is_precise_seam());
+            assert(is_helper(model_volume_src));
             model_object_dst.volumes.emplace_back(new ModelVolume(*model_volume_src));
             model_object_dst.volumes.back()->set_model_object(&model_object_dst);
         }
@@ -92,6 +91,30 @@ namespace Slic3r {
     for (ModelVolumeWithStatus &mv_with_status : old_volumes)
         if (! mv_with_status.second)
             delete mv_with_status.first;
+}
+
+// ORCA: whether a part's own brim settings (part_brim_options()) changed. The parts must match in order.
+static bool model_part_brim_configs_changed(const ModelObject &model_object_old, const ModelObject &model_object_new)
+{
+    auto parts = [](const ModelObject &mo) {
+        std::vector<const ModelVolume*> out;
+        for (const ModelVolume *mv : mo.volumes)
+            if (mv->is_model_part())
+                out.emplace_back(mv);
+        return out;
+    };
+    const std::vector<const ModelVolume*> parts_old = parts(model_object_old);
+    const std::vector<const ModelVolume*> parts_new = parts(model_object_new);
+    if (parts_old.size() != parts_new.size())
+        return true;
+    for (size_t i = 0; i < parts_old.size(); ++ i)
+        for (const std::string &key : part_brim_options()) {
+            const ConfigOption *opt_old = parts_old[i]->config.option(key);
+            const ConfigOption *opt_new = parts_new[i]->config.option(key);
+            if ((opt_old == nullptr) != (opt_new == nullptr) || (opt_old != nullptr && *opt_old != *opt_new))
+                return true;
+        }
+    return false;
 }
 
 // Copy configs of ModelVolumes matching type_filter predicate from src to dst.
@@ -1889,6 +1912,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         bool supports_differ            = model_volume_list_changed(model_object, model_object_new, ModelVolumeType::SUPPORT_BLOCKER) ||
                                           model_volume_list_changed(model_object, model_object_new, ModelVolumeType::SUPPORT_ENFORCER);
         bool precise_seam_differ        = model_volume_list_changed(model_object, model_object_new, precise_seam_types);
+        bool brim_enforcers_differ      = model_volume_list_changed(model_object, model_object_new, ModelVolumeType::BRIM_ENFORCER);
         bool layer_height_ranges_differ = ! layer_height_ranges_equal(model_object.layer_config_ranges, model_object_new.layer_config_ranges, model_object_new.layer_height_profile.empty());
         bool model_origin_translation_differ = model_object.origin_translation != model_object_new.origin_translation;
         bool brim_points_differ = model_brim_points_data_changed(model_object, model_object_new);
@@ -1941,9 +1965,16 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             } else if (model_custom_seam_data_changed(model_object, model_object_new)) {
                 update_apply_status(this->invalidate_step(psGCodeExport));
             }
-            // Synchronize both families once, after cancellation and all affected-step invalidations.
-            // This also handles type changes between supports and Precise Seam before copying configs below.
-            if (supports_differ || precise_seam_differ)
+            if (brim_enforcers_differ) {
+                this->call_cancel_callback();
+                update_apply_status(false);
+                // The brim is generated after the supports, so this invalidates it too.
+                for (const PrintObjectStatus &print_object_status : print_objects_range)
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
+            }
+            // Synchronize the helper families once, after cancellation and all affected-step invalidations.
+            // This also handles type changes between supports, Precise Seam and brim enforcers before copying configs below.
+            if (supports_differ || precise_seam_differ || brim_enforcers_differ)
                 model_volume_list_update_supports_and_seams(model_object, model_object_new);
             if (brim_points_differ) {
                 model_object.brim_points = model_object_new.brim_points;
@@ -1965,6 +1996,10 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     }
                 }
             }
+            // The brim is generated after the supports, so this invalidates it too.
+            if (model_part_brim_configs_changed(model_object, model_object_new))
+                for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object))
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
             // Synchronize (just copy) the remaining data of ModelVolumes (name, config, custom supports data).
             //FIXME What to do with m_material_id?
 			model_volume_list_copy_configs(model_object /* dst */, model_object_new /* src */, ModelVolumeType::MODEL_PART);

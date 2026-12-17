@@ -4198,7 +4198,8 @@ wxDataViewItem ObjectList::add_settings_item(wxDataViewItem parent_item, const D
     if (!is_object_settings) {
         ModelVolumeType volume_type = m_objects_model->GetVolumeType(parent_item);
         // Precise Seam is non-printing helper geometry — no per-volume settings
-        if (volume_type == ModelVolumeType::NEGATIVE_VOLUME || volume_type == ModelVolumeType::SUPPORT_BLOCKER || volume_type == ModelVolumeType::SUPPORT_ENFORCER || is_precise_seam(volume_type))
+        if (volume_type == ModelVolumeType::NEGATIVE_VOLUME || volume_type == ModelVolumeType::SUPPORT_BLOCKER || volume_type == ModelVolumeType::SUPPORT_ENFORCER ||
+            volume_type == ModelVolumeType::BRIM_ENFORCER || is_precise_seam(volume_type))
             return ret;
     }
 
@@ -6298,7 +6299,7 @@ wxString ObjectList::set_volume_type(ModelVolumeType new_type, bool preserve_ps_
     // means the UI guard has been bypassed and should be investigated. The Speed Dial's type
     // commands have no such guard and report the reason instead.
     if (new_type == ModelVolumeType::SUPPORT_BLOCKER || new_type == ModelVolumeType::SUPPORT_ENFORCER
-        || is_precise_seam(new_type)) {
+        || new_type == ModelVolumeType::BRIM_ENFORCER || is_precise_seam(new_type)) {
         const bool has_text_or_svg = std::any_of(volumes.begin(), volumes.end(),
             [](const VolumeSelection& sel) { return sel.volume->is_svg() || sel.volume->is_text(); });
         if (has_text_or_svg) {

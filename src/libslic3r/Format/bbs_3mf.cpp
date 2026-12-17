@@ -443,6 +443,8 @@ static constexpr char PRECISE_SEAM_CONFIG_PREFIX[] = "precise_seam_config:";
 static constexpr const char* PAINTED_MODIFIER_DEPTH_KEY = "painted_modifier_depth";
 static constexpr const char* PAINTED_MODIFIER_HOST_KEY = "painted_modifier_host";
 static constexpr char PAINTED_MODIFIER_CONFIG_PREFIX[] = "painted_modifier_config:";
+// ORCA: brim enforcers are stored as modifiers without settings, so older readers load them as inert modifiers.
+static constexpr const char* BRIM_ENFORCER_KEY = "brim_enforcer";
 static constexpr const char* MATRIX_KEY = "matrix";
 static constexpr const char* SOURCE_FILE_KEY = "source_file";
 static constexpr const char* SOURCE_OBJECT_ID_KEY = "source_object_id";
@@ -5478,6 +5480,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             ModelVolumeType precise_seam_type = ModelVolumeType::INVALID;
             std::optional<float> painted_modifier_depth;
             int painted_modifier_host = -1;
+            bool brim_enforcer = false;
             // apply the remaining volume's metadata
             for (const Metadata& metadata : volume_data->metadata) {
                 if (metadata.key == NAME_KEY)
@@ -5497,6 +5500,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     painted_modifier_depth = float(::atof(metadata.value.c_str()));
                 else if (metadata.key == PAINTED_MODIFIER_HOST_KEY)
                     painted_modifier_host = ::atoi(metadata.value.c_str());
+                else if (metadata.key == BRIM_ENFORCER_KEY)
+                    brim_enforcer = metadata.value == "1";
                 else if (metadata.key == SOURCE_FILE_KEY)
                     volume->source.input_file = metadata.value;
                 else if (metadata.key == SOURCE_OBJECT_ID_KEY)
@@ -5523,6 +5528,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             // Ignore seam metadata on other base types; legacy inline seam types still load above.
             if (volume->is_modifier() && is_precise_seam(precise_seam_type))
                 volume->set_type(precise_seam_type);
+            else if (volume->is_modifier() && brim_enforcer)
+                volume->set_type(ModelVolumeType::BRIM_ENFORCER);
             else if (volume->is_modifier() && painted_modifier_depth) {
                 volume->set_type(ModelVolumeType::PAINTED_MODIFIER);
                 volume->painted_modifier_depth = std::max(0.f, *painted_modifier_depth);
@@ -8435,11 +8442,13 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                             stream << ID_ATTR << "=\"" << volume_id << "\" ";
 
                             // Older slicers must recognize the base type even when they ignore seam metadata.
-                            const ModelVolumeType stored_type = volume->is_precise_seam() || volume->is_painted_modifier() ? ModelVolumeType::PARAMETER_MODIFIER : volume->type();
+                            const ModelVolumeType stored_type = volume->is_precise_seam() || volume->is_painted_modifier() || volume->is_brim_enforcer() ? ModelVolumeType::PARAMETER_MODIFIER : volume->type();
                             stream << SUBTYPE_ATTR << "=\"" << ModelVolume::type_to_string(stored_type) << "\">\n";
                             if (volume->is_precise_seam())
                                 stream << "      <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PRECISE_SEAM_TYPE_KEY << "\" " << VALUE_ATTR << "=\"" <<
                                     ModelVolume::type_to_string(volume->type()) << "\"/>\n";
+                            if (volume->is_brim_enforcer())
+                                stream << "      <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << BRIM_ENFORCER_KEY << "\" " << VALUE_ATTR << "=\"1\"/>\n";
                             if (volume->is_painted_modifier()) {
                                 stream << "      <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PAINTED_MODIFIER_DEPTH_KEY << "\" " << VALUE_ATTR << "=\"" <<
                                     volume->painted_modifier_depth << "\"/>\n";
@@ -8497,7 +8506,8 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                             }
 
                             // stores volume's config data
-                            for (const std::string& key : volume->config.keys()) {
+                            // ORCA: a brim enforcer uses no settings, and an older reader would apply them as a modifier's.
+                            for (const std::string& key : volume->is_brim_enforcer() ? t_config_option_keys() : volume->config.keys()) {
                                 // Seam settings are inactive but must survive changing the helper back into a part/modifier.
                                 const std::string stored_key = volume->is_precise_seam()     ? PRECISE_SEAM_CONFIG_PREFIX + key :
                                                                volume->is_painted_modifier() ? PAINTED_MODIFIER_CONFIG_PREFIX + key : key;

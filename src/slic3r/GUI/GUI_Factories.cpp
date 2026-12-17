@@ -232,6 +232,9 @@ std::vector<std::string> SettingsFactory::get_fff_options(const bool is_part)
         PrintObjectConfig obj_config;
         std::vector<std::string> obj_options = obj_config.keys();
         options.insert(options.end(), obj_options.begin(), obj_options.end());
+    } else {
+        // ORCA: a part may set its own brim.
+        options.insert(options.end(), part_brim_options().begin(), part_brim_options().end());
     }
     return options;
 }
@@ -386,7 +389,7 @@ wxBitmap SettingsFactory::get_category_bitmap(const std::string& category_name, 
 //-------------------------------------
 
 // Note: id accords to type of the sub-object (adding volume), so sequence of the menu items is important
-static const constexpr std::array<std::pair<const char *, const char *>, 12> ADD_VOLUME_MENU_ITEMS = {{
+static const constexpr std::array<std::pair<const char *, const char *>, 13> ADD_VOLUME_MENU_ITEMS = {{
     //       menu_item Name              menu_item bitmap name
         {L("Add Part"),              "menu_add_part" },           // ~ModelVolumeType::MODEL_PART
         {L("Add Negative Part"),     "menu_add_negative" },       // ~ModelVolumeType::NEGATIVE_VOLUME
@@ -401,6 +404,7 @@ static const constexpr std::array<std::pair<const char *, const char *>, 12> ADD
         {L("Add Precise Seam"),      "menu_precise_seam_blocked"},    // ~ModelVolumeType::PRECISE_SEAM_BLOCKED
         {L("Add Precise Seam"),      "menu_precise_seam_neutral"},    // ~ModelVolumeType::PRECISE_SEAM_NEUTRAL
         {L("Add Painted Modifier"),  "menu_add_painted_modifier"},    // ~ModelVolumeType::PAINTED_MODIFIER
+        {L("Add Brim Enforcer"),     "menu_brim_enforcer"},           // ~ModelVolumeType::BRIM_ENFORCER
 }};
 
 // Note: id accords to type of the sub-object (adding volume), so sequence of the menu items is important
@@ -654,8 +658,11 @@ wxMenu* MenuFactory::append_submenu_add_generic(wxMenu* menu, ModelVolumeType ty
         [type](wxCommandEvent&) { obj_list()->load_generic_subobject(L("Torus"), type); },"menu_obj_torus", menu);
 
 
-    append_menu_item_add_text(sub_menu, type);
-    append_menu_item_add_svg(sub_menu, type);
+    // A brim enforcer only needs a footprint on the plate.
+    if (type != ModelVolumeType::BRIM_ENFORCER) {
+        append_menu_item_add_text(sub_menu, type);
+        append_menu_item_add_svg(sub_menu, type);
+    }
 
     return sub_menu;
 }
@@ -952,6 +959,7 @@ wxMenuItem* MenuFactory::append_menu_item_change_type(wxMenu* menu)
         { ModelVolumeType::PARAMETER_MODIFIER,  _L("Modifier") },
         { ModelVolumeType::SUPPORT_BLOCKER,     _L("Support Blocker") },
         { ModelVolumeType::SUPPORT_ENFORCER,    _L("Support Enforcer") },
+        { ModelVolumeType::BRIM_ENFORCER,       _L("Brim Enforcer") },
         // Single "Precise Seam" entry that maps to PRECISE_SEAM_CENTER as the default subtype.
         // set_volume_type() preserves the existing subtype (LEFT/RIGHT/etc.) for volumes that
         // are already Precise Seam; subtype picking is done via the separate
@@ -998,7 +1006,7 @@ wxMenuItem* MenuFactory::append_menu_item_change_type(wxMenu* menu)
 
                     // disable Support Enforcer/Blocker if selection contains svg or text
                     // (same applies to Precise Seam)
-                    if (vol != nullptr && (vol->is_svg() || vol->is_text()) && (type == ModelVolumeType::SUPPORT_BLOCKER || type == ModelVolumeType::SUPPORT_ENFORCER || is_precise_seam(type))){
+                    if (vol != nullptr && (vol->is_svg() || vol->is_text()) && (type == ModelVolumeType::SUPPORT_BLOCKER || type == ModelVolumeType::SUPPORT_ENFORCER || type == ModelVolumeType::BRIM_ENFORCER || is_precise_seam(type))){
                         evt.Enable(false);
                         break;
                     }
