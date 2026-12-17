@@ -1425,6 +1425,7 @@ std::string object_row_note(ObjectDataViewModel& model, const wxDataViewItem& it
         case ModelVolumeType::PARAMETER_MODIFIER: return part + ", modifier";
         case ModelVolumeType::SUPPORT_BLOCKER: return part + ", support_blocker";
         case ModelVolumeType::SUPPORT_ENFORCER: return part + ", support_enforcer";
+        case ModelVolumeType::BRIM_ENFORCER: return part + ", brim_enforcer";
         default: return part;
         }
     }

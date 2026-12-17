@@ -1807,6 +1807,22 @@ std::vector<Polygons> PrintObject::slice_support_volumes(const ModelVolumeType m
     return slices;
 }
 
+ExPolygons PrintObject::brim_enforcers_footprint() const
+{
+    ExPolygons footprint;
+    if (m_layers.empty())
+        return footprint;
+    const std::vector<float> zs { float(m_layers.front()->slice_z) };
+    MeshSlicingParamsEx params;
+    params.trafo = this->trafo_sliced();
+    const Print *print = this->print();
+    for (const ModelVolume *volume : this->model_object()->volumes)
+        if (volume->is_brim_enforcer())
+            if (std::vector<ExPolygons> slices = slice_volume(*volume, zs, params, [print]() { print->throw_if_canceled(); }); ! slices.empty())
+                append(footprint, std::move(slices.front()));
+    return union_ex(footprint);
+}
+
 std::vector<ExPolygons> PrintObject::slice_single_volume_regions(const ModelVolume* volume) const
 {
     if (volume == nullptr)

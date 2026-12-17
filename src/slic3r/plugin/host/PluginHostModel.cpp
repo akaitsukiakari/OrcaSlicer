@@ -45,6 +45,7 @@ void host_bindings::register_model(py::module_& host)
                "Not printed; overrides settings where it overlaps the object's model parts.")
         .value("SupportBlocker", ModelVolumeType::SUPPORT_BLOCKER, "Not printed; keeps support out where it overlaps.")
         .value("SupportEnforcer", ModelVolumeType::SUPPORT_ENFORCER, "Not printed; forces support where it overlaps.")
+        .value("BrimEnforcer", ModelVolumeType::BRIM_ENFORCER, "Not printed; its footprint on the first layer is filled with brim.")
         .value("PreciseSeamCenter", ModelVolumeType::PRECISE_SEAM_CENTER,
                "Strong precise seam helper: the seam goes at the middle of where it crosses the outer wall.")
         .value("PreciseSeamLeft", ModelVolumeType::PRECISE_SEAM_LEFT,
@@ -76,6 +77,7 @@ void host_bindings::register_model(py::module_& host)
         .def("is_support_enforcer", &ModelVolume::is_support_enforcer, "True for a support enforcer.")
         .def("is_support_blocker", &ModelVolume::is_support_blocker, "True for a support blocker.")
         .def("is_support_modifier", &ModelVolume::is_support_modifier, "True for a support enforcer or blocker.")
+        .def("is_brim_enforcer", &ModelVolume::is_brim_enforcer, "True for a brim enforcer.")
         .def("is_precise_seam", &ModelVolume::is_precise_seam,
              "True for any of the six precise seam helper types. Use these checks rather than ranges of "
              "ModelVolumeType values.")

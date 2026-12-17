@@ -3084,3 +3084,50 @@ TEST_CASE("A text part's arc radius that is not a number is dropped on load", "[
     REQUIRE(loaded.text_configuration.has_value());
     CHECK_FALSE(loaded.text_configuration->style.prop.arc_radius.has_value());
 }
+
+TEST_CASE("A brim enforcer survives a project round trip as a modifier older slicers ignore", "[3mf]")
+{
+    ScopedSlic3rTemporaryDir temporary_dir("orca_brim_enforcer");
+    ScopedTemporaryDir backup_dir("orca_brim_enforcer_reload");
+    ScopedTemporaryFile file(".3mf");
+    Model source;
+    ModelObject *object = source.add_object();
+    object->add_volume(make_cube(10., 10., 10.));
+    ModelVolume *enforcer = object->add_volume(make_cube(20., 10., 1.), ModelVolumeType::BRIM_ENFORCER, false);
+    enforcer->config.set_key_value("extruder", new ConfigOptionInt(1));
+    object->add_instance();
+    store_project(source, file.string(), SaveStrategy::Zip64 | SaveStrategy::Silence);
+
+    // Stored as a modifier with no settings, so a slicer that ignores the brim_enforcer key loads an inert modifier.
+    std::string subtype;
+    bool        flagged = false, has_settings = false;
+    rewrite_3mf_entries(file.string(), [&](std::string &name, std::string &data) {
+        if (boost::algorithm::ends_with(name, "model_settings.config")) {
+            // The enforcer is the object's second part.
+            const size_t part = data.find("<part ", data.find("<part ") + 1);
+            REQUIRE(part != std::string::npos);
+            const size_t end   = data.find("</part>", part);
+            const std::string block = data.substr(part, end - part);
+            const size_t start = block.find("subtype=\"") + 9;
+            subtype      = block.substr(start, block.find('"', start) - start);
+            flagged      = block.find("key=\"brim_enforcer\" value=\"1\"") != std::string::npos;
+            has_settings = block.find("key=\"extruder\"") != std::string::npos;
+        }
+        return false;
+    });
+    CHECK(subtype == "modifier_part");
+    CHECK(flagged);
+    CHECK_FALSE(has_settings);
+
+    Model restored;
+    REQUIRE(load_project(file.string(), restored, backup_dir));
+    REQUIRE(restored.objects.size() == 1);
+    REQUIRE(restored.objects.front()->volumes.size() == 2);
+    CHECK(restored.objects.front()->volumes[1]->is_brim_enforcer());
+
+    // A slicer that does not know the key drops it as an unknown setting.
+    ModelConfig               config;
+    ConfigSubstitutionContext ctxt{ForwardCompatibilitySubstitutionRule::Enable};
+    REQUIRE_NOTHROW(config.set_deserialize("brim_enforcer", "1", ctxt));
+    CHECK_FALSE(config.has("brim_enforcer"));
+}

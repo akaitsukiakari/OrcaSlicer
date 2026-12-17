@@ -606,6 +606,90 @@ static ExPolygons make_brim_ears(const PrintObject* object)
     return mouse_ears_ex;
 }
 
+// Which brim a brim type prints.
+struct BrimKind
+{
+    BrimKind(BrimType type, bool ears_outer_only) :
+        is_auto(type == btAutoBrim), auto_ears(type == btEar), painted_ears(type == btPainted),
+        inner(type == btInnerOnly || type == btOuterAndInner || ((auto_ears || painted_ears) && !ears_outer_only)),
+        // btLeadingEdgeOnly is a belt-printer mode; on a flat bed there is no leading
+        // edge, so it degrades to an ordinary outer brim rather than silently to none.
+        outer(type == btOuterOnly || type == btOuterAndInner || type == btAutoBrim || type == btLeadingEdgeOnly || auto_ears || painted_ears)
+    {}
+    bool is_auto;
+    bool auto_ears;
+    bool painted_ears;
+    bool inner;
+    bool outer;
+};
+
+// ORCA: the brim settings of a part: the object's, overridden by the part's own (part_brim_options()).
+struct PartBrimSettings
+{
+    BrimType type;
+    double   width;
+    double   gap;
+};
+
+static PartBrimSettings part_brim_settings(const PrintObjectConfig &object_config, const ModelVolume &volume)
+{
+    PartBrimSettings settings { object_config.brim_type.value, object_config.brim_width.value, object_config.brim_object_gap.value };
+    const DynamicPrintConfig &config = volume.config.get();
+    if (const ConfigOption *opt = config.option("brim_type"))
+        settings.type = BrimType(opt->getInt());
+    if (const ConfigOption *opt = config.option("brim_width"))
+        settings.width = opt->getFloat();
+    if (const ConfigOption *opt = config.option("brim_object_gap"))
+        settings.gap = opt->getFloat();
+    return settings;
+}
+
+// Whether these settings print a brim, as PrintObject::has_brim() decides it for an object.
+static bool part_brim_enabled(const PartBrimSettings &settings, const ModelObject &model_object)
+{
+    return settings.type == btAutoBrim
+        || (settings.type == btPainted ? ! model_object.brim_points.empty() : settings.type != btNoBrim && settings.width > 0.);
+}
+
+static bool has_own_brim_settings(const ModelVolume &volume)
+{
+    const std::vector<std::string> &keys = part_brim_options();
+    return volume.is_model_part() &&
+        std::any_of(keys.begin(), keys.end(), [&volume](const std::string &key) { return volume.config.has(key); });
+}
+
+static bool has_part_brim_settings(const ModelObject &model_object)
+{
+    return std::any_of(model_object.volumes.begin(), model_object.volumes.end(),
+        [](const ModelVolume *volume) { return has_own_brim_settings(*volume); });
+}
+
+// ORCA: the parts of a group touch on the first layer and share one outline, so one of them decides its brim:
+// a part that prints a brim over one that does not, then the wider brim.
+static PartBrimSettings group_brim_settings(const PrintObject &object, const std::vector<ModelVolume*> &group_volumes)
+{
+    const ModelObject &model_object = *object.model_object();
+    std::optional<PartBrimSettings> best;
+    for (const ModelVolume *volume : group_volumes) {
+        const PartBrimSettings settings = part_brim_settings(object.config(), *volume);
+        if (! best)
+            best = settings;
+        else if (const bool enabled = part_brim_enabled(settings, model_object), best_enabled = part_brim_enabled(*best, model_object);
+                 enabled != best_enabled ? enabled : enabled && settings.width > best->width)
+            best = settings;
+    }
+    return *best;
+}
+
+bool PrintObject::has_part_brim() const
+{
+    const ModelObject &model_object = *this->model_object();
+    return std::any_of(model_object.volumes.begin(), model_object.volumes.end(), [this, &model_object](const ModelVolume *volume) {
+        return volume->is_brim_enforcer() ||
+            (has_own_brim_settings(*volume) && part_brim_enabled(part_brim_settings(this->config(), *volume), model_object));
+    });
+}
+
 //BBS: create all brims
 static ExPolygons outer_inner_brim_area(const Print& print,
     const float no_brim_offset, std::map<ObjectInstanceID, ExPolygons>& brimAreaMap,
@@ -646,18 +730,10 @@ static ExPolygons outer_inner_brim_area(const Print& print,
             const BrimType     brim_type = object->config().brim_type.value;
             float              brim_offset = scale_(object->config().brim_object_gap.value);
             double             flowWidth = print.brim_flow().scaled_spacing() * SCALING_FACTOR;
-            float              brim_width = scale_(floor(object->config().brim_width.value / flowWidth / 2) * flowWidth * 2);
             const float        scaled_flow_width = print.brim_flow().scaled_spacing();
             const float        scaled_additional_brim_width = scale_(floor(5 / flowWidth / 2) * flowWidth * 2);
             const float        scaled_half_min_adh_length = scale_(1.1);
-            bool               has_brim_auto = object->config().brim_type == btAutoBrim;
-            const bool         use_auto_brim_ears = object->config().brim_type == btEar;
-            const bool         use_brim_ears = object->config().brim_type == btPainted;
-            const bool         use_inner_brim_ears = (use_auto_brim_ears || use_brim_ears) && !object->config().brim_ears_outer_only.value;
-            const bool         has_inner_brim = brim_type == btInnerOnly || brim_type == btOuterAndInner || use_inner_brim_ears;
-            // btLeadingEdgeOnly is a belt-printer mode; on a flat bed there is no leading
-            // edge, so it degrades to an ordinary outer brim rather than silently to none.
-            const bool         has_outer_brim = brim_type == btOuterOnly || brim_type == btOuterAndInner || brim_type == btAutoBrim || brim_type == btLeadingEdgeOnly || use_auto_brim_ears || use_brim_ears;
+            const BrimKind     object_kind(brim_type, object->config().brim_ears_outer_only.value);
             coord_t            ear_detection_length = scale_(object->config().brim_ears_detection_length.value);
             coordf_t           brim_ears_max_angle = object->config().brim_ears_max_angle.value;
             //ORCA: Select brim base slices from EFC-compensated outline when enabled.
@@ -677,6 +753,9 @@ static ExPolygons outer_inner_brim_area(const Print& print,
             if (objectWithExtruder.second == extruderNo && brimToWrite.at(object->id()).obj) {
                 double             adhesion = getadhesionCoeff(object);
                 double             maxSpeed = Model::findMaxSpeed(object->model_object());
+                // ORCA: when a part has its own brim settings, each group of parts uses the settings of its parts.
+                const bool         per_part = has_part_brim_settings(*object->model_object());
+                ExPolygons         objectIsland;
                 // BBS: brims are generated by volume groups
                 for (const auto& volumeGroup : object->firstLayerObjGroups()) {
                     // find volumePtrs included in this group
@@ -696,11 +775,16 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                         if (currentModelVolumePtr != nullptr) groupVolumePtrs.push_back(currentModelVolumePtr);
                     }
                     if (groupVolumePtrs.empty()) continue;
+                    const PartBrimSettings group_brim = per_part ? group_brim_settings(*object, groupVolumePtrs) :
+                        PartBrimSettings{ brim_type, object->config().brim_width.value, object->config().brim_object_gap.value };
+                    const BrimKind     group_kind(group_brim.type, object->config().brim_ears_outer_only.value);
+                    const float        group_offset = scale_(group_brim.gap);
+                    float              group_width = scale_(floor(group_brim.width / flowWidth / 2) * flowWidth * 2);
                     double groupHeight = 0.;
                     // config brim width in auto-brim mode
-                    if (has_brim_auto) {
+                    if (group_kind.is_auto) {
                         double brimWidthRaw = configBrimWidthByVolumeGroups(adhesion, maxSpeed, groupVolumePtrs, volumeGroup.slices, groupHeight);
-                        brim_width = scale_(floor(brimWidthRaw / flowWidth / 2) * flowWidth * 2);
+                        group_width = scale_(floor(brimWidthRaw / flowWidth / 2) * flowWidth * 2);
                     }
                     ExPolygons volume_group_slices_efc;
                     const ExPolygons* volume_group_slices = &volumeGroup.slices;
@@ -710,18 +794,20 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                         volume_group_slices_efc = intersection_ex(*brim_slices, volumeGroup.slices);
                         volume_group_slices = &volume_group_slices_efc;
                     }
+                    if (per_part)
+                        append(objectIsland, offset_ex(*volume_group_slices, group_offset, jtRound, SCALED_RESOLUTION));
                     for (const ExPolygon& ex_poly : *volume_group_slices) {
                             // BBS: additional brim width will be added if part's adhesion area is too small and brim is not generated
                             float brim_width_mod;
-                            if (brim_width < scale_(5.) && has_brim_auto && groupHeight > 10.) {
+                            if (group_width < scale_(5.) && group_kind.is_auto && groupHeight > 10.) {
                                 brim_width_mod = ex_poly.area() / ex_poly.contour.length() < scaled_half_min_adh_length
-                                    && brim_width < scaled_flow_width ? brim_width + scaled_additional_brim_width : brim_width;
+                                    && group_width < scaled_flow_width ? group_width + scaled_additional_brim_width : group_width;
                             }
                             else {
-                                brim_width_mod = brim_width;
+                                brim_width_mod = group_width;
                             }
                             //BBS: brim width should be limited to the 1.5*boundingboxSize of a single polygon.
-                            if (has_brim_auto) {
+                            if (group_kind.is_auto) {
                                 BoundingBox bbox2 = ex_poly.contour.bounding_box();
                                 brim_width_mod = std::min(brim_width_mod, float(std::max(bbox2.size()(0), bbox2.size()(1))));
                             }
@@ -730,45 +816,60 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                             Polygons ex_poly_holes_reversed = ex_poly.holes;
                             polygons_reverse(ex_poly_holes_reversed);
 
-                            if (has_outer_brim) {
+                            // ORCA: with per-part settings, keep only the painted ears on this part's outline.
+                            auto painted_ears = [&]() {
+                                ExPolygons ears = make_brim_ears(object);
+                                if (per_part) {
+                                    const ExPolygons near_part = offset_ex(ex_poly, group_offset + flow.scaled_spacing());
+                                    ears.erase(std::remove_if(ears.begin(), ears.end(), [&near_part](const ExPolygon &ear) {
+                                        return intersection_ex(ExPolygons{ ear }, near_part).empty();
+                                    }), ears.end());
+                                }
+                                return ears;
+                            };
+                            if (group_kind.outer) {
                                 // BBS: inner and outer boundary are offset from the same polygon incase of round off error.
-                                auto innerExpoly = offset_ex(ex_poly.contour, brim_offset, jtRound, SCALED_RESOLUTION);
+                                auto innerExpoly = offset_ex(ex_poly.contour, group_offset, jtRound, SCALED_RESOLUTION);
                                 ExPolygons outerExpoly;
-                                if (use_brim_ears) {
-                                    outerExpoly = make_brim_ears(object);
+                                if (group_kind.painted_ears) {
+                                    outerExpoly = painted_ears();
                                     //outerExpoly = offset_ex(outerExpoly, brim_width_mod, jtRound, SCALED_RESOLUTION);
-                                } else if (use_auto_brim_ears) {
-                                    coord_t size_ear = (brim_width_mod - brim_offset - flow.scaled_spacing());
+                                } else if (group_kind.auto_ears) {
+                                    coord_t size_ear = (brim_width_mod - group_offset - flow.scaled_spacing());
                                     outerExpoly = make_brim_ears_auto(innerExpoly, size_ear, ear_detection_length, brim_ears_max_angle, true);
                                 }else {
                                     outerExpoly = offset_ex(innerExpoly, brim_width_mod, jtRound, SCALED_RESOLUTION);
                                 }
                                 append(brim_area_object, diff_ex(outerExpoly, innerExpoly));
                             }
-                            if (has_inner_brim) {
+                            if (group_kind.inner) {
                                 ExPolygons outerExpoly;
-                                auto innerExpoly = offset_ex(ex_poly_holes_reversed, -brim_width - brim_offset);
-                                if (use_brim_ears) {
-                                    outerExpoly = make_brim_ears(object);
-                                } else if (use_auto_brim_ears) {
-                                    coord_t size_ear = (brim_width - brim_offset - flow.scaled_spacing());
-                                    outerExpoly = make_brim_ears_auto(offset_ex(ex_poly_holes_reversed, -brim_offset), size_ear, ear_detection_length, brim_ears_max_angle, false);
+                                auto innerExpoly = offset_ex(ex_poly_holes_reversed, -group_width - group_offset);
+                                if (group_kind.painted_ears) {
+                                    outerExpoly = painted_ears();
+                                } else if (group_kind.auto_ears) {
+                                    coord_t size_ear = (group_width - group_offset - flow.scaled_spacing());
+                                    outerExpoly = make_brim_ears_auto(offset_ex(ex_poly_holes_reversed, -group_offset), size_ear, ear_detection_length, brim_ears_max_angle, false);
                                 }else {
-                                    outerExpoly = offset_ex(ex_poly_holes_reversed, -brim_offset);
+                                    outerExpoly = offset_ex(ex_poly_holes_reversed, -group_offset);
                                 }
                                 append(brim_area_object, intersection_ex(diff_ex(outerExpoly, innerExpoly), ex_poly_holes_reversed));
                             }
-                            if (!has_inner_brim) {
+                            if (!group_kind.inner) {
                                 // BBS: brim should be apart from holes
                                 append(no_brim_area_object, diff_ex(ex_poly_holes_reversed, offset_ex(ex_poly_holes_reversed, -no_brim_offset)));
                             }
-                            if (!has_outer_brim)
+                            if (!group_kind.outer)
                                 append(no_brim_area_object, diff_ex(offset(ex_poly.contour, no_brim_offset), ex_poly_holes_reversed));
                             append(holes_object, ex_poly_holes_reversed);
                         }
                     }
-                auto objectIsland = offset_ex(*brim_slices, brim_offset, jtRound, SCALED_RESOLUTION);
+                // ORCA: each part keeps its own gap; the bare footprint covers any part no group holds.
+                objectIsland = per_part ? union_ex(objectIsland, *brim_slices) :
+                                          offset_ex(*brim_slices, brim_offset, jtRound, SCALED_RESOLUTION);
                 append(no_brim_area_object, objectIsland);
+                // ORCA: a brim enforcer's footprint is brim too. The islands above are cut out of it with the no-brim area.
+                append(brim_area_object, object->brim_enforcers_footprint());
 
                 brimToWrite.at(object->id()).obj = false;
                 for (size_t instance_idx = 0; instance_idx < object->instances().size(); ++instance_idx) {
@@ -800,12 +901,12 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                 // BBS
                 if (!object->support_layers().empty() && object->support_layers().front()->support_type == stInnerTree) {
                     for (const ExPolygon &ex_poly : object->support_layers().front()->lslices) {
-                        if (!has_outer_brim)
+                        if (!object_kind.outer)
                             append(no_brim_area_support, diff_ex(offset(ex_poly.contour, no_brim_offset), ex_poly.holes));
-                        if (!has_inner_brim && !has_outer_brim)
+                        if (!object_kind.inner && !object_kind.outer)
                             append(no_brim_area_support, offset_ex(ex_poly.holes, -no_brim_offset));
                         append(holes_support, ex_poly.holes);
-                        if (has_inner_brim || has_outer_brim)
+                        if (object_kind.inner || object_kind.outer)
                             append(no_brim_area_support, offset_ex(ex_poly.contour, 0));
                         no_brim_area_support.emplace_back(ex_poly.contour);
                     }

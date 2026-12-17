@@ -4645,9 +4645,21 @@ void TabPrintObject::notify_changed(ObjectBase * object)
 //BBS: GUI refactor
 
 TabPrintPart::TabPrintPart(ParamsPanel* parent) :
-    TabPrintModel(parent, PrintRegionConfig().keys())
+    TabPrintModel(parent, concat(PrintRegionConfig().keys(), part_brim_options()))
 {
     m_parent_tab = wxGetApp().get_model_tab();
+}
+
+void TabPrintPart::toggle_options()
+{
+    TabPrintModel::toggle_options();
+    // ORCA: only a part prints a brim of its own, not a modifier.
+    const bool all_parts = std::all_of(m_object_configs.begin(), m_object_configs.end(), [](const auto &item) {
+        const auto *volume = dynamic_cast<const ModelVolume*>(item.first);
+        return volume != nullptr && volume->is_model_part();
+    });
+    for (const std::string &key : part_brim_options())
+        toggle_line(key, all_parts);
 }
 
 void TabPrintPart::notify_changed(ObjectBase * object)

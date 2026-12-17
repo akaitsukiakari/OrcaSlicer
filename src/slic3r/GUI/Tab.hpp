@@ -744,6 +744,7 @@ public:
 	//BBS: GUI refactor
 	TabPrintPart(ParamsPanel* parent);
 	~TabPrintPart() {}
+	void		toggle_options() override;
 protected:
 	virtual void    notify_changed(ObjectBase * object) override;
 };

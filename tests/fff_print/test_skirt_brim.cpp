@@ -15,6 +15,7 @@
 #include <boost/algorithm/string.hpp>
 
 #include <cctype>
+#include <functional>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -273,6 +274,179 @@ TEST_CASE("Brim groups the parts of an object by contact", "[SkirtBrim]")
         groups.insert(parts);
     }
     CHECK(groups == std::set<std::set<size_t>>{ { 0, 1 }, { 2, 3 }, { 4 } });
+}
+
+// The points of every brim path, in plate coordinates.
+static Points brim_points(Print &print)
+{
+    Points points;
+    for (const auto &kv : print.get_brimMap()) {
+        Polylines paths;
+        kv.second.collect_polylines(paths);
+        for (const Polyline &path : paths)
+            append(points, path.points);
+    }
+    return points;
+}
+
+// The bounding boxes of the first object's first-layer islands in plate coordinates, left to right.
+static std::vector<BoundingBox> first_layer_islands(Print &print)
+{
+    const PrintObject *object = print.get_object(0);
+    const Vec3d        plate_origin = print.get_plate_origin();
+    const Point        shift = object->instances().front().shift_without_plate_offset() +
+                               Point(scaled(plate_origin.x()), scaled(plate_origin.y()));
+    std::vector<BoundingBox> islands;
+    for (const ExPolygon &island : object->layers().front()->lslices) {
+        BoundingBox bbox = get_extents(island);
+        bbox.translate(shift);
+        islands.emplace_back(bbox);
+    }
+    std::sort(islands.begin(), islands.end(), [](const BoundingBox &l, const BoundingBox &r) { return l.min.x() < r.min.x(); });
+    return islands;
+}
+
+// One object of 10 mm cubes placed along X at part_x, each on the bed; returns the object.
+static ModelObject &place_cube_parts(const std::vector<double> &part_x, const DynamicPrintConfig &config, Print &print, Model &model)
+{
+    init_print({ cube(10) }, print, model, config, nullptr, false);
+    ModelObject &object = *model.objects.front();
+    const Vec3d  origin = object.raw_mesh_bounding_box().min;
+    for (size_t i = 1; i < part_x.size(); ++ i) {
+        TriangleMesh part = cube(10);
+        const Vec3d  move = origin + Vec3d(part_x[i], 0., 0.) - part.bounding_box().min;
+        part.translate(float(move.x()), float(move.y()), float(move.z()));
+        object.add_volume(std::move(part), ModelVolumeType::MODEL_PART, false);
+    }
+    return object;
+}
+
+static void set_part_brim(ModelVolume &volume, const std::string &type, double width)
+{
+    volume.config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(BrimType(ConfigOptionEnum<BrimType>::get_enum_values().at(type))));
+    volume.config.set_key_value("brim_width", new ConfigOptionFloat(width));
+}
+
+static size_t count_points(const Points &points, const std::function<bool(const Point &)> &pred)
+{
+    return size_t(std::count_if(points.begin(), points.end(), pred));
+}
+
+TEST_CASE("A part's own brim is printed around that part only", "[SkirtBrim]")
+{
+    // Parts A at 0 and B at 30, both 10 mm wide: a 3 mm brim around B stays right of the 20 mm midpoint.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "no_brim" }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 30. }, config, print, model);
+    set_part_brim(*object.volumes[1], "outer_only", 3.);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 2);
+    const coord_t mid = (islands[0].max.x() + islands[1].min.x()) / 2;
+    const Points  points = brim_points(print);
+    REQUIRE_FALSE(points.empty());
+    CHECK(count_points(points, [mid](const Point &p) { return p.x() < mid; }) == 0);
+    // The brim surrounds B: it reaches left of B's footprint.
+    CHECK(count_points(points, [&islands](const Point &p) { return p.x() < islands[1].min.x(); }) > 0);
+}
+
+TEST_CASE("A part set to no brim gets none while the other parts keep the object's brim", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 30. }, config, print, model);
+    set_part_brim(*object.volumes[1], "no_brim", 3.);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 2);
+    const coord_t mid = (islands[0].max.x() + islands[1].min.x()) / 2;
+    const Points  points = brim_points(print);
+    REQUIRE_FALSE(points.empty());
+    CHECK(count_points(points, [mid](const Point &p) { return p.x() > mid; }) == 0);
+}
+
+TEST_CASE("Touching parts share the brim of the part that prints one", "[SkirtBrim]")
+{
+    // A at 0 and B at 8 overlap; C at 30 stands apart. Only B asks for a brim, and A shares B's outline.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "no_brim" }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 8., 30. }, config, print, model);
+    set_part_brim(*object.volumes[1], "outer_only", 3.);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 2);
+    const coord_t mid = (islands[0].max.x() + islands[1].min.x()) / 2;
+    const Points  points = brim_points(print);
+    REQUIRE_FALSE(points.empty());
+    CHECK(count_points(points, [&islands](const Point &p) { return p.x() < islands[0].min.x(); }) > 0);
+    CHECK(count_points(points, [mid](const Point &p) { return p.x() > mid; }) == 0);
+}
+
+// A 20 x 10 mm brim enforcer, 1 mm tall across the bed, overlapping the cube's right side by 2 mm.
+static void add_brim_enforcer(ModelObject &object)
+{
+    const BoundingBoxf3 bbox = object.raw_mesh_bounding_box();
+    TriangleMesh enforcer = make_cube(20., 10., 1.);
+    const Vec3d  move = Vec3d(bbox.max.x() - 2., bbox.min.y(), bbox.min.z() - 0.5) - enforcer.bounding_box().min;
+    enforcer.translate(float(move.x()), float(move.y()), float(move.z()));
+    object.add_volume(std::move(enforcer), ModelVolumeType::BRIM_ENFORCER, false);
+}
+
+TEST_CASE("A brim enforcer fills its footprint with brim", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "no_brim" }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0. }, config, print, model);
+    add_brim_enforcer(object);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 1);
+    const BoundingBox &cube_box = islands.front();
+    const Points       points = brim_points(print);
+    REQUIRE_FALSE(points.empty());
+    const coord_t tolerance = scaled(0.5);
+    // Inside the enforcer's footprint, outside the cube, and filled out to the enforcer's far end.
+    CHECK(count_points(points, [&](const Point &p) { return p.x() < cube_box.max.x(); }) == 0);
+    CHECK(count_points(points, [&](const Point &p) { return p.x() > cube_box.max.x() + scaled(18.) + tolerance; }) == 0);
+    CHECK(count_points(points, [&](const Point &p) { return p.y() < cube_box.min.y() - tolerance || p.y() > cube_box.max.y() + tolerance; }) == 0);
+    CHECK(count_points(points, [&](const Point &p) { return p.x() > cube_box.max.x() + scaled(15.); }) > 0);
+}
+
+TEST_CASE("Changing a part's brim or adding a brim enforcer regenerates the brim", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "no_brim" }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 30. }, config, print, model);
+    print.apply(model, config);
+    print.process();
+    REQUIRE(brim_points(print).empty());
+
+    const bool enforcer = GENERATE(false, true);
+    if (enforcer)
+        add_brim_enforcer(object);
+    else
+        set_part_brim(*object.volumes[1], "outer_only", 3.);
+    CHECK(print.apply(model, config) != PrintBase::APPLY_STATUS_UNCHANGED);
+    print.process();
+    CHECK_FALSE(brim_points(print).empty());
 }
 
 TEST_CASE("Uncombined neighboring brims precede their respective objects", "[SkirtBrim]")

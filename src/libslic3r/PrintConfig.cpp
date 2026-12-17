@@ -10025,6 +10025,12 @@ void PrintConfigDef::init_sla_params()
     def->set_default_value(new ConfigOptionEnum<SLAMaterialSpeed>(slamsFast));
 }
 
+const std::vector<std::string>& part_brim_options()
+{
+    static const std::vector<std::string> keys { "brim_type", "brim_width", "brim_object_gap" };
+    return keys;
+}
+
 void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &value)
 {
     //BBS: handle legacy options

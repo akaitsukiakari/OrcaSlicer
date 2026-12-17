@@ -193,6 +193,7 @@ ColorRGBA GLVolume::MODEL_MIDIFIER_COL   = {1.0f, 1.0f, 0.0f, 0.6f};
 ColorRGBA GLVolume::MODEL_NEGTIVE_COL    = {0.3f, 0.3f, 0.3f, 0.4f};
 ColorRGBA GLVolume::SUPPORT_ENFORCER_COL = {0.3f, 0.3f, 1.0f, 0.4f};
 ColorRGBA GLVolume::SUPPORT_BLOCKER_COL  = {1.0f, 0.3f, 0.3f, 0.4f};
+ColorRGBA GLVolume::BRIM_ENFORCER_COL    = {1.0f, 0.65f, 0.0f, 0.4f};
 
 ColorRGBA GLVolume::MODEL_HIDDEN_COL  = {0.f, 0.f, 0.f, 0.3f};
 
@@ -428,6 +429,7 @@ ColorRGBA color_from_model_volume(const ModelVolume& model_volume)
             case ModelVolumeType::SUPPORT_BLOCKER:
             case ModelVolumeType::SUPPORT_ENFORCER:
             case ModelVolumeType::PAINTED_MODIFIER:
+            case ModelVolumeType::BRIM_ENFORCER:
                 break;
         }
         return GLVolume::MODEL_MIDIFIER_COL; // unreachable fallback
@@ -442,6 +444,8 @@ ColorRGBA color_from_model_volume(const ModelVolume& model_volume)
         return GLVolume::SUPPORT_BLOCKER_COL;
     else if (model_volume.is_support_enforcer())
         return GLVolume::SUPPORT_ENFORCER_COL;
+    else if (model_volume.is_brim_enforcer())
+        return GLVolume::BRIM_ENFORCER_COL;
     return color;
 }
 
