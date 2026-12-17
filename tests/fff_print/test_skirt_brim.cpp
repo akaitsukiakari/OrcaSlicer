@@ -2097,3 +2097,28 @@ TEST_CASE("Match part filament prints an enforcer's brim in the filament of the 
     REQUIRE_FALSE(brim_points(print).empty());
     CHECK(belt_tools_for_role(gcode(print), "brim") == std::set<int>{ match ? 1 : 0 });
 }
+
+TEST_CASE("Match part filament keeps a part's brim in its filament where it passes another part", "[SkirtBrim]")
+{
+    // Only A (filament 1) has a brim, 5 mm wide. B (filament 2) stands 3 mm to its right, nearer than the brim's far edge.
+    DynamicPrintConfig config = match_part_filament_config(true, "no_brim");
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 13. }, config, print, model);
+    object.volumes[0]->config.set("extruder", 1);
+    object.volumes[1]->config.set("extruder", 2);
+    set_part_brim(*object.volumes[0], "outer_only", 5.);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 2);
+    const coord_t mid = (islands[0].max.x() + islands[1].min.x()) / 2;
+    std::set<unsigned int> filaments;
+    for (const Print::SkirtBrimGroup &group : print.skirt_brim_groups())
+        for (const Print::SkirtBrimGroup::Brim &brim : group.brims)
+            filaments.insert(brim.filament_id);
+    // The brim reaches past the midpoint toward B, and all of it is A's.
+    CHECK(count_points(brim_points(print), [mid](const Point &p) { return p.x() > mid; }) > 0);
+    CHECK(filaments == std::set<unsigned int>{ 0 });
+}
