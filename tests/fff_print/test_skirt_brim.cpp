@@ -2025,3 +2025,75 @@ TEST_CASE("Belt brim slices when every object is a flush target", "[SkirtBrim][b
     const std::string out = gcode(print);
     CHECK(out.find(";TYPE:Brim") != std::string::npos);
 }
+
+// Parts A at 0 and B at 30 in filaments 1 and 2, with an outer brim and brim_match_part_filament as given.
+static DynamicPrintConfig match_part_filament_config(bool match, const std::string &brim_type)
+{
+    DynamicPrintConfig config = multifilament_config(2);
+    config.set_deserialize_strict({
+        { "skirt_loops",                0 },
+        { "brim_type",                  brim_type },
+        { "brim_width",                 3 },
+        { "layer_height",               0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "enable_prime_tower",         0 },
+        { "machine_start_gcode",        "T[initial_tool]\n" },
+        { "brim_match_part_filament",   match },
+        { "gcode_comments",             1 },
+    });
+    return config;
+}
+
+TEST_CASE("Match part filament prints each part's brim in that part's filament", "[SkirtBrim]")
+{
+    const bool         match  = GENERATE(false, true);
+    DynamicPrintConfig config = match_part_filament_config(match, "outer_only");
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 30. }, config, print, model);
+    object.volumes[0]->config.set("extruder", 1);
+    object.volumes[1]->config.set("extruder", 2);
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 2);
+    const coord_t mid = (islands[0].max.x() + islands[1].min.x()) / 2;
+    std::set<unsigned int> filaments;
+    for (const Print::SkirtBrimGroup &group : print.skirt_brim_groups())
+        for (const Print::SkirtBrimGroup::Brim &brim : group.brims) {
+            filaments.insert(brim.filament_id);
+            if (!match)
+                continue;
+            Polylines paths;
+            brim.brim.collect_polylines(paths);
+            for (const Polyline &path : paths)
+                for (const Point &p : path.points)
+                    CHECK((p.x() < mid) == (brim.filament_id == 0));
+        }
+    CHECK(filaments == (match ? std::set<unsigned int>{ 0, 1 } : std::set<unsigned int>{ 0 }));
+    CHECK(belt_tools_for_role(gcode(print), "brim") == (match ? std::set<int>{ 0, 1 } : std::set<int>{ 0 }));
+}
+
+TEST_CASE("Match part filament prints an enforcer's brim in the filament of the part it touches", "[SkirtBrim]")
+{
+    // A (filament 2) at 0 and B (filament 1) at 30. A 20 mm enforcer overlaps A by 2 mm and ends 2 mm short of B:
+    // all of it goes to A, though half of it is nearer B.
+    const bool         match  = GENERATE(false, true);
+    DynamicPrintConfig config = match_part_filament_config(match, "no_brim");
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0., 30. }, config, print, model);
+    object.volumes[0]->config.set("extruder", 2);
+    object.volumes[1]->config.set("extruder", 1);
+    const Vec3d  origin   = object.raw_mesh_bounding_box().min;
+    TriangleMesh enforcer = make_cube(20., 10., 1.);
+    const Vec3d  move     = origin + Vec3d(8., 0., -0.5) - enforcer.bounding_box().min;
+    enforcer.translate(float(move.x()), float(move.y()), float(move.z()));
+    object.add_volume(std::move(enforcer), ModelVolumeType::BRIM_ENFORCER, false);
+    print.apply(model, config);
+    print.process();
+
+    REQUIRE_FALSE(brim_points(print).empty());
+    CHECK(belt_tools_for_role(gcode(print), "brim") == std::set<int>{ match ? 1 : 0 });
+}

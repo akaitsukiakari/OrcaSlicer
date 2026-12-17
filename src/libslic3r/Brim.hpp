@@ -19,12 +19,15 @@ class PrintTryCancel;
 
 // Produce brim lines around those objects, that have the brim enabled.
 // Collect islands_area to be merged into the final 1st layer convex hull.
+// partFilamentBrimsOut gets, for the instances whose object has brim_match_part_filament, the brim split by
+// zero-based part filament. Those brims are in brimMap and brimMapByInstance too.
 void make_brim(const Print& print, PrintTryCancel try_cancel,
     Polygons& islands_area, std::map<ObjectID, ExtrusionEntityCollection>& brimMap,
     std::map<ObjectInstanceID, ExtrusionEntityCollection>& brimMapByInstance,
     std::vector<std::pair<ObjectID, unsigned int>>& objPrintVec,
     std::vector<unsigned int>& printExtruders,
-    std::map<ObjectInstanceID, ExPolygons>* objectBrimAreasByInstanceOut = nullptr);
+    std::map<ObjectInstanceID, ExPolygons>* objectBrimAreasByInstanceOut = nullptr,
+    std::map<ObjectInstanceID, std::vector<std::pair<unsigned int, ExtrusionEntityCollection>>>* partFilamentBrimsOut = nullptr);
 
 ExtrusionEntityCollection makeBrimInfill(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);
 ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);

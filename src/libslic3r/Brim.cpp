@@ -40,6 +40,7 @@
 #include "Config.hpp"
 #include "ExtrusionEntityCollection.hpp"
 #include "MultiMaterialSegmentation.hpp"
+#include "Surface.hpp"
 #include "SurfaceCollection.hpp"
 #include "TriangleMesh.hpp"
 
@@ -1178,13 +1179,79 @@ ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons& s
     return makeBrimInfillImpl(singleBrimArea, print, islands_area, false);
 }
 
+// ORCA: the first-layer outline of each part filament (0-based), for brim_match_part_filament.
+// Parts printed with a mixed filament count as default_filament, the object's brim filament.
+static std::map<unsigned int, ExPolygons> part_filament_outlines(const Print& print, const PrintObject& object,
+    unsigned int default_filament)
+{
+    std::map<unsigned int, ExPolygons> outlines;
+    if (object.layers().empty())
+        return outlines;
+    const std::vector<unsigned char>& is_mixed = print.config().filament_is_mixed.values;
+    for (const LayerRegion* region : object.layers().front()->regions()) {
+        const unsigned int filament = region->region().extruder(frExternalPerimeter);
+        if (filament == 0)
+            continue;
+        const bool mixed = filament - 1 < is_mixed.size() && is_mixed[filament - 1];
+        append(outlines[mixed ? default_filament : filament - 1], to_expolygons(region->slices.surfaces));
+    }
+    for (auto& [_, outline] : outlines)
+        outline = union_ex(outline);
+    return outlines;
+}
+
+// ORCA: split one instance's brim area between the part filaments. An enforcer goes whole to the part it touches
+// most; the rest of the brim goes to the nearest part. What reaches no part keeps default_filament.
+static std::vector<std::pair<unsigned int, ExPolygons>> split_brim_by_part_filament(ExPolygons remaining,
+    const std::map<unsigned int, ExPolygons>& parts, const ExPolygons& enforcers, unsigned int default_filament,
+    coord_t touch_distance, coord_t step)
+{
+    std::map<unsigned int, ExPolygons> pieces;
+    for (const ExPolygon& enforcer : union_ex(enforcers)) {
+        ExPolygons piece = intersection_ex(remaining, ExPolygons{ enforcer });
+        if (piece.empty())
+            continue;
+        const ExPolygons near_enforcer = offset_ex(enforcer, float(touch_distance));
+        double       best_area = 0.;
+        unsigned int best_filament = default_filament;
+        for (const auto& [filament, outline] : parts)
+            if (const double touching = area(intersection_ex(outline, near_enforcer)); touching > best_area) {
+                best_area     = touching;
+                best_filament = filament;
+            }
+        if (best_area <= 0.)
+            continue;
+        remaining = diff_ex(remaining, piece);
+        append(pieces[best_filament], std::move(piece));
+    }
+    // Grow every part outline in small steps so that each piece of brim goes to the part closest to it.
+    const BoundingBox bbox     = get_extents(remaining);
+    const coord_t     max_dist = bbox.defined ? coord_t(bbox.size().cast<double>().norm()) + step : 0;
+    for (coord_t dist = step; !remaining.empty() && !parts.empty() && dist <= max_dist; dist += step)
+        for (const auto& [filament, outline] : parts) {
+            ExPolygons piece = intersection_ex(remaining, offset_ex(outline, float(dist), jtRound, SCALED_RESOLUTION));
+            if (piece.empty())
+                continue;
+            remaining = diff_ex(remaining, piece);
+            append(pieces[filament], std::move(piece));
+        }
+    append(pieces[default_filament], std::move(remaining));
+
+    std::vector<std::pair<unsigned int, ExPolygons>> out;
+    for (auto& [filament, piece] : pieces)
+        if (!piece.empty())
+            out.emplace_back(filament, union_ex(piece));
+    return out;
+}
+
 //BBS: an overload of the orignal brim generator that generates the brim by obj and by extruders
 void make_brim(const Print& print, PrintTryCancel try_cancel, Polygons& islands_area,
     std::map<ObjectID, ExtrusionEntityCollection>& brimMap,
     std::map<ObjectInstanceID, ExtrusionEntityCollection>& brimMapByInstance,
     std::vector<std::pair<ObjectID, unsigned int>> &objPrintVec,
     std::vector<unsigned int>& printExtruders,
-    std::map<ObjectInstanceID, ExPolygons>* objectBrimAreasByInstanceOut)
+    std::map<ObjectInstanceID, ExPolygons>* objectBrimAreasByInstanceOut,
+    std::map<ObjectInstanceID, std::vector<std::pair<unsigned int, ExtrusionEntityCollection>>>* partFilamentBrimsOut)
 {
     // Belt printers never use the flat plate brim.
     //
@@ -1259,11 +1326,40 @@ void make_brim(const Print& print, PrintTryCancel try_cancel, Polygons& islands_
     // Orca: Generate brims per object instance. If Combine brims is enabled,
     // Print::_make_skirt() will join the touching ones.
     for (auto iter = brimAreaMap.begin(); iter != brimAreaMap.end(); ++iter) {
-        if (!iter->second.empty()) {
-            ExtrusionEntityCollection brim = makeBrimInfill(iter->second, print, islands_area);
-            brimMap[iter->first.object_id].append(brim.entities);
-            brimMapByInstance.emplace(iter->first, std::move(brim));
-        };
+        if (iter->second.empty())
+            continue;
+        // ORCA: with brim_match_part_filament, each part's brim prints in that part's filament.
+        const PrintObject* object = print.get_object(iter->first.object_id);
+        if (partFilamentBrimsOut != nullptr && object != nullptr && object->config().brim_match_part_filament.value) {
+            const auto default_it = std::find_if(objPrintVec.begin(), objPrintVec.end(),
+                [object](const std::pair<ObjectID, unsigned int>& item) { return item.first == object->id(); });
+            const unsigned int default_filament = default_it == objPrintVec.end() || default_it->second == 0 ? 0 : default_it->second - 1;
+            const PrintInstance& instance = object->instances()[iter->first.instance_id];
+            std::map<unsigned int, ExPolygons> parts = part_filament_outlines(print, *object, default_filament);
+            for (auto& [_, outline] : parts)
+                for (ExPolygon& expoly : outline)
+                    expoly.translate(instance.shift_without_plate_offset());
+            ExPolygons enforcers;
+            append_and_translate(enforcers, object->brim_enforcers_footprint(), instance);
+            const coord_t spacing = flow.scaled_spacing();
+            std::vector<std::pair<unsigned int, ExPolygons>> pieces = split_brim_by_part_filament(iter->second, parts, enforcers,
+                default_filament, scale_(object->config().brim_object_gap.value) + 2 * spacing, 2 * spacing);
+            ExtrusionEntityCollection whole;
+            auto& matched = (*partFilamentBrimsOut)[iter->first];
+            for (const auto& [filament, piece] : pieces) {
+                ExtrusionEntityCollection brim = makeBrimInfill(piece, print, islands_area);
+                if (brim.empty())
+                    continue;
+                whole.append(brim.entities);
+                matched.emplace_back(filament, std::move(brim));
+            }
+            brimMap[iter->first.object_id].append(whole.entities);
+            brimMapByInstance.emplace(iter->first, std::move(whole));
+            continue;
+        }
+        ExtrusionEntityCollection brim = makeBrimInfill(iter->second, print, islands_area);
+        brimMap[iter->first.object_id].append(brim.entities);
+        brimMapByInstance.emplace(iter->first, std::move(brim));
     }
 }
 } // namespace Slic3r

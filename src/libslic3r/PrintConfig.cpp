@@ -2227,6 +2227,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(0));
 
+    def = this->add("brim_match_part_filament", coBool);
+    def->label = L("Match part filament");
+    def->category = L("Support");
+    def->tooltip = L("Print the brim of each part with the outer wall filament of that part, and the brim of a brim enforcer "
+                     "with the filament of the part it touches. Brim that touches no part, or a part printed with a mixed "
+                     "filament, uses the brim filament set for the object.\nThis can add tool changes on the first layer.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("brim_ears", coBool);
     def->label = L("Brim ears");
     def->category = L("Support");
