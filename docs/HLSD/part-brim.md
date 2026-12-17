@@ -44,6 +44,23 @@ touch an object island or another brim keeps a stray enforcer from printing an i
 Adding, removing, moving or retyping an enforcer is handled with the other helper volumes in
 `Print::apply()`: it invalidates `posSupportMaterial` and syncs the volume list without a reslice.
 
+## Brim in each part's filament
+
+`brim_match_part_filament` (an object setting, off by default) prints each part's brim in that part's outer
+wall filament. A brim is generated as one area per object instance, so the split happens after that area is
+final, in `make_brim()`: `split_brim_by_part_filament()` gives each enforcer footprint whole to the part
+filament whose first-layer outline it touches most, then grows the outline of every part filament in steps
+of two brim lines, so the rest of the area goes to the nearest part. What reaches no part, and the brim of a
+part printed with a mixed filament, keeps the object's brim filament (`brim_filament_id`, else the default).
+Each piece is filled on its own, so the brim lines follow the boundary between two pieces.
+
+`make_brim()` reports the pieces per instance, and `Print` turns each piece into its own
+`SkirtBrimGroup::Brim` with `part_filament` set. Such brims are never combined with others. The G-code
+writer tracks every brim it still owes rather than every instance, since an instance now owns several, and
+prints a `part_filament` brim only in the pass of its own filament, at the start of that pass, the same way
+as a brim with a chosen filament. The part filaments already print on the first layer, so tool ordering
+needs nothing more.
+
 ## 3MF
 
 A brim enforcer is stored with `subtype="modifier_part"`, a `brim_enforcer` metadata key set to 1, and no

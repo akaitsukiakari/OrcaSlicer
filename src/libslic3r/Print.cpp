@@ -3939,6 +3939,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         m_has_shared_per_object_skirt = false;
         m_skirt_convex_hull.clear();
         m_objectBrimAreasByInstance.clear();
+        m_partFilamentBrimsByInstance.clear();
         m_first_layer_convex_hull.points.clear();
         for (PrintObject *object : m_objects)  object->m_skirt.clear();
 
@@ -4153,7 +4154,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             Polygons islands_area;
             make_brim(*this, this->make_try_cancel(), islands_area, m_brimMap,
                 m_brimMapByInstance, objPrintVec, printExtruders,
-                &m_objectBrimAreasByInstance);
+                &m_objectBrimAreasByInstance, &m_partFilamentBrimsByInstance);
             for (Polygon& poly_ex : islands_area)
                 poly_ex.douglas_peucker(SCALED_RESOLUTION);
             for (Polygon &poly : union_(this->first_layer_islands(), islands_area))
@@ -4593,6 +4594,12 @@ void Print::_make_skirt()
             std::vector<SkirtBrimGroup::Brim> brims;
             std::vector<ObjectInstanceID> brim_instances;
             for (const ObjectInstanceID& instance : group_instances) {
+                // ORCA: a brim split by part filament keeps one brim per filament and is never combined.
+                if (const auto part_it = m_partFilamentBrimsByInstance.find(instance); part_it != m_partFilamentBrimsByInstance.end()) {
+                    for (const auto& [filament, brim] : part_it->second)
+                        brims.push_back({ brim, { instance }, filament, true });
+                    continue;
+                }
                 const auto brim_it = m_brimMapByInstance.find(instance);
                 if (brim_it != m_brimMapByInstance.end() && !brim_it->second.empty())
                     brim_instances.push_back(instance);

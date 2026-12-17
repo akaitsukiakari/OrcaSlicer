@@ -4602,20 +4602,16 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     m_pending_start_gcode_position = !m_last_pos_defined && startup_position.has_known_xy() ?
         std::optional<GCodeProcessor::PositionState>(startup_position) : std::nullopt;
 
-    this->m_objsWithBrim.clear();
+    this->m_brimsToPrint.clear();
     m_brim_done = false;
 
-    // Orca: Track brims by instance. When a combined brim is printed, all of
-    // its instances are marked done together.
-    for (const Print::SkirtBrimGroup& group : print.skirt_brim_groups()) {
-        for (const Print::SkirtBrimGroup::Brim& brim : group.brims) {
-            if (brim.brim.empty())
-                continue;
-            for (const ObjectInstanceID& instance : brim.instances)
-                this->m_objsWithBrim.insert(instance);
-        }
-    }
-    if (this->m_objsWithBrim.empty()) m_brim_done = true;
+    // Orca: Track each brim. A combined brim covers all of its instances, and a brim split by part
+    // filament gives one instance a brim per filament.
+    for (const Print::SkirtBrimGroup& group : print.skirt_brim_groups())
+        for (const Print::SkirtBrimGroup::Brim& brim : group.brims)
+            if (!brim.brim.empty())
+                this->m_brimsToPrint.insert(&brim);
+    if (this->m_brimsToPrint.empty()) m_brim_done = true;
 
     // SoftFever: calib
     if (print.calib_params().mode == CalibMode::Calib_PA_Line) {
@@ -6109,30 +6105,24 @@ std::string GCode::generate_object_brim(
     // A chosen brim filament also waits for its own pass, see process_layer().
     const bool wait_for_owner_filament = object.config().brim_filament_id.value > 0 ||
         (has_bed_exclude_volumes(m_config) && active_bed_exclude_volume_mode(m_config) != BedExcludeVolumeMode::Shared);
-    auto emit_brim = [this, extruder_id, wait_for_owner_filament](const ExtrusionEntityCollection& brim,
-                                         const std::vector<ObjectInstanceID>& instances,
-                                         const unsigned int brim_filament_id) {
+    auto emit_brim = [this, extruder_id, wait_for_owner_filament](const Print::SkirtBrimGroup::Brim& brim) {
         std::string gcode;
         // Combined brims have an explicit owner filament. Waiting for that
-        // filament is only required when each nozzle has different obstacles.
+        // filament is only required when each nozzle has different obstacles,
+        // or when the brim is one filament's piece of a brim split by part filament.
         // Otherwise retain Orca's established first-visit emission order.
-        if (wait_for_owner_filament && brim_filament_id != extruder_id)
+        if ((wait_for_owner_filament || brim.part_filament) && brim.filament_id != extruder_id)
             return gcode;
-        const bool already_emitted = std::none_of(instances.begin(), instances.end(), [this](const ObjectInstanceID& instance) {
-            return m_objsWithBrim.find(instance) != m_objsWithBrim.end();
-        });
-        if (already_emitted || brim.empty())
+        if (m_brimsToPrint.erase(&brim) == 0)
             return gcode;
 
         this->set_origin(0., 0.);
         m_avoid_crossing_perimeters.use_external_mp();
-        for (const ExtrusionEntity* ee : brim.entities)
+        for (const ExtrusionEntity* ee : brim.brim.entities)
             if (ee != nullptr)
                 gcode += this->extrude_entity(*ee, "brim");
         m_avoid_crossing_perimeters.use_external_mp(false);
         m_avoid_crossing_perimeters.disable_once();
-        for (const ObjectInstanceID& instance : instances)
-            m_objsWithBrim.erase(instance);
         return gcode;
     };
 
@@ -6142,7 +6132,7 @@ std::string GCode::generate_object_brim(
         std::string gcode;
         for (const Print::SkirtBrimGroup::Brim& brim : print.skirt_brim_groups()[group_idx].brims)
             if (std::find(brim.instances.begin(), brim.instances.end(), object_instance_id) != brim.instances.end())
-                gcode += emit_brim(brim.brim, brim.instances, brim.filament_id);
+                gcode += emit_brim(brim);
         return gcode;
     }
 
@@ -7640,11 +7630,13 @@ LayerResult GCode::process_layer(
         }
 
         // A chosen brim filament may print nothing else on its objects, so their brims go down at the start of its pass.
+        // So do the pieces of a brim split by part filament.
         if (first_layer) {
             const Vec2d saved_origin = m_origin;
             for (const LayerToPrint &ltp : layers) {
                 const PrintObject *object = ltp.original_object;
-                if (object == nullptr || object->config().brim_filament_id.value <= 0 || object->has_belt_brim())
+                if (object == nullptr || object->has_belt_brim() ||
+                    (object->config().brim_filament_id.value <= 0 && !object->config().brim_match_part_filament.value))
                     continue;
                 const size_t i_begin = single_object_instance_idx == size_t(-1) ? 0 : single_object_instance_idx;
                 const size_t i_end   = single_object_instance_idx == size_t(-1) ? object->instances().size() : single_object_instance_idx + 1;

@@ -1898,7 +1898,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "spiral_starting_flow_ratio"
             || opt_key == "spiral_finishing_flow_ratio") {
             invalidated |= m_print->invalidate_step(psGCodeExport);
-        } else if (opt_key == "brim_filament_id") {
+        } else if (opt_key == "brim_filament_id" || opt_key == "brim_match_part_filament") {
             // The belt brim is built with the supports and takes its line width from the brim filament's nozzle.
             if (m_print->config().belt_printer.value)
                 steps.emplace_back(posSupportMaterial);

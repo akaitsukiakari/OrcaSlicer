@@ -1374,6 +1374,7 @@ static std::vector<std::string> s_Preset_print_options{
     "top_surface_filament_id",
     "bottom_surface_filament_id",
     "brim_filament_id",
+    "brim_match_part_filament",
     "support_filament",
     "support_interface_filament",
     "support_interface_not_for_body",
