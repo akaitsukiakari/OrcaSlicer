@@ -1030,7 +1030,8 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_field("brim_width", have_brim_width || (have_brim && is_belt_tilted), -1, _L("Select a brim type with an editable width, or enable a brim on a tilted belt printer."));
     toggle_field("brim_flow_ratio", have_brim, -1, brim_reason);
     toggle_field("brim_filament_id", have_brim, -1, brim_reason);
-    toggle_field("brim_match_part_filament", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
+    // Parts and brim enforcers can print a brim when the object has none, so this stays live without one.
+    toggle_field("brim_match_part_filament", !is_belt_tilted, -1, _L("Use a printer without a tilted belt to use this setting."));
     // Paired toggle_line + toggle_field: cb_toggle_line is null in the per-object
     // override panel, so the row cannot be hidden there and greying out is the
     // fallback.  Both extras are belt-only: one extends the brim ahead along the belt,

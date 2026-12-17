@@ -48,10 +48,18 @@ Adding, removing, moving or retyping an enforcer is handled with the other helpe
 
 `brim_match_part_filament` (an object setting, off by default) prints each part's brim in that part's outer
 wall filament. A brim is generated as one area per object instance, so the split happens after that area is
-final, in `make_brim()`: `split_brim_by_part_filament()` gives each enforcer footprint whole to the part
-filament whose first-layer outline it touches most, then grows the outline of every part filament in steps
-of two brim lines, so the rest of the area goes to the nearest part. What reaches no part, and the brim of a
-part printed with a mixed filament, keeps the object's brim filament (`brim_filament_id`, else the default).
+final, in `make_brim()`. `outer_inner_brim_area()` keeps the brim each group of touching parts generated,
+before clipping, and `split_brim_by_part_filament()` then:
+
+- gives each enforcer footprint whole to the part filament whose first-layer outline it touches most;
+- gives each group's brim to the parts of that group only, whole when they share a filament, else to the
+  nearest of them. A brim that runs close to another part, as it does in a narrow gap, never takes that
+  part's filament;
+- gives what is left to the nearest part, by growing the part outlines in steps of two brim lines.
+
+What reaches no part, and the brim of a part printed with a mixed filament, keeps the object's brim filament
+(`brim_filament_id`, else the default). The option stays editable when the object's brim is off, since parts
+and enforcers can still print one.
 Each piece is filled on its own, so the brim lines follow the boundary between two pieces.
 
 `make_brim()` reports the pieces per instance, and `Print` turns each piece into its own
