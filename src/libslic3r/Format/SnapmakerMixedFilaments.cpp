@@ -93,7 +93,10 @@ struct Row
     bool        enabled = true;
     int         mix_b_percent = 50;
     std::string gradient_ids, gradient_weights;
-    // 0 alternates layers, 1 splits a layer in XY, 2 ("Simple") mixes component a and b only.
+    // A manual pattern, one string of steps per wall group: '1' is a, '2' is b, '3' to '9' a filament id.
+    std::vector<std::string> pattern;
+    // 0 alternates layers, 2 ("Simple") mixes component a and b only. 1 (same-layer) is retired: Snapmaker
+    // Orca reads it as 0 for 3+ component ids and as 2 otherwise.
     int    distribution_mode = 2;
     bool   deleted   = false;
     bool   gradient  = false;
@@ -102,7 +105,8 @@ struct Row
 
 // "a,b,enabled,mix" (legacy) or "a,b,enabled,custom,mix[,0|1|pattern][,tokens...]", tokens tagged by a prefix:
 // g (component ids), w (their weights), m (distribution mode), z, xa, xb, d (deleted), o, u, cm and
-// r (gradient flag/start/end). Returns false for a row Snapmaker Orca drops too.
+// r (gradient flag/start/end). Untagged tokens are the groups of a manual pattern. Returns false for a row
+// Snapmaker Orca drops too.
 bool parse_row(const std::string &text, Row &row)
 {
     const std::vector<std::string> tokens = split(text, ',');
@@ -128,7 +132,11 @@ bool parse_row(const std::string &text, Row &row)
             continue;
         const char tag = char(std::tolower(static_cast<unsigned char>(tok[0])));
         int        v   = 0;
-        if (tag == 'g')
+        if (std::isdigit(static_cast<unsigned char>(tok[0]))) {
+            // Token 5 is a retired flag when it is 0 or 1.
+            if (i > 5 || (tok != "0" && tok != "1"))
+                row.pattern.push_back(tok);
+        } else if (tag == 'g')
             row.gradient_ids = tok.substr(1);
         else if (tag == 'w')
             row.gradient_weights = tok.substr(1);
@@ -146,8 +154,7 @@ bool parse_row(const std::string &text, Row &row)
                 row.gradient_end   = end;
             }
         }
-        // A manual layer pattern (token 5 that is no flag and no tagged token) is not carried over: the
-        // mix then prints by its percentage. z, x, o, u and cm only matter to Snapmaker Orca's editor.
+        // z, x, o, u, p, v and cm only matter to Snapmaker Orca's editor and to features this slicer lacks.
     }
     if (row.gradient && std::abs(row.gradient_start - row.gradient_end) < 0.05)
         row.gradient = false;
@@ -177,6 +184,34 @@ std::vector<unsigned int> decode_ids(const std::string &ids, size_t num_physical
         if (id >= 1 && size_t(id) <= num_physical && std::find(out.begin(), out.end(), unsigned(id)) == out.end())
             out.push_back(unsigned(id));
     return out;
+}
+
+// Each filament's share of a manual pattern: the share of its steps in each group, averaged over the groups,
+// as Snapmaker Orca computes the pattern's blend. The exact step order and the per-wall groups are not kept.
+void pattern_shares(const Row &row, size_t num_physical, std::vector<unsigned int> &components, std::vector<double> &ratios)
+{
+    size_t groups = 0;
+    for (const std::string &group : row.pattern) {
+        std::vector<unsigned int> steps;
+        for (const char c : group) {
+            const unsigned int id = c == '1' ? unsigned(row.a) : c == '2' ? unsigned(row.b) : (c >= '3' && c <= '9') ? unsigned(c - '0') : 0u;
+            if (id >= 1 && id <= num_physical)
+                steps.push_back(id);
+        }
+        if (steps.empty())
+            continue;
+        ++groups;
+        for (const unsigned int id : steps) {
+            const size_t k = std::find(components.begin(), components.end(), id) - components.begin();
+            if (k == components.size()) {
+                components.push_back(id);
+                ratios.push_back(0.);
+            }
+            ratios[k] += 1. / double(steps.size());
+        }
+    }
+    for (double &r : ratios)
+        r /= double(std::max<size_t>(groups, 1));
 }
 
 // The share of component b in a whole-layer mix. Snapmaker Orca prints the minority component for one layer
@@ -264,7 +299,11 @@ std::vector<SnapmakerMix> parse_snapmaker_mixes(const SnapmakerMixOptions &optio
 
         SnapmakerMix mix;
         const std::vector<unsigned int> ids = decode_ids(row.gradient_ids, num_physical);
-        if (ids.size() >= 3 && row.distribution_mode != 2) {
+        if (!row.pattern.empty()) {
+            pattern_shares(row, num_physical, mix.components, mix.ratios);
+            if (local_z)
+                raise_to_min_share(mix.ratios, min_share);
+        } else if (ids.size() >= 3 && row.distribution_mode != 2) {
             // Several components cycle by weight.
             std::vector<double> weights;
             for (const std::string &w : split(row.gradient_weights, '/')) {

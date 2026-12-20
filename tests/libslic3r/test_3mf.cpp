@@ -3211,6 +3211,27 @@ TEST_CASE("Whole-layer Snapmaker mixes keep the layer cadence Snapmaker prints",
     REQUIRE_THAT(mixes.front().ratios[0] + mixes.front().ratios[1], Catch::Matchers::WithinAbs(1., 1e-9));
 }
 
+TEST_CASE("A Snapmaker manual pattern mixes its filaments by their share of the steps", "[3mf][SnapmakerMix]")
+{
+    // '1' and '2' are the row's a and b, '3' to '9' filament ids; comma groups (one per wall group) are averaged.
+    const std::vector<SnapmakerMix> mixes = parse_snapmaker_mixes(
+        {{"mixed_filament_definitions", "1,3,1,1,25,1112,g,w,m0,z0,xa0,xb0,d0,o0,u5,cm1;"
+                                        "1,2,1,1,50,1122,2244,g,w,m0,z0,xa0,xb0,d0,o0,u6,cm1;"
+                                        "1,2,1,1,40,1,g,w,m2,z0,xa0,xb0,d0,o0,u7,cm0"}},
+        4, 0.1);
+
+    REQUIRE(mixes.size() == 3);
+    REQUIRE(mixes[0].components == std::vector<unsigned int>{1, 3});
+    REQUIRE_THAT(mixes[0].ratios[0], Catch::Matchers::WithinAbs(0.75, 1e-9));
+    REQUIRE(mixes[1].components == std::vector<unsigned int>{1, 2, 4});
+    REQUIRE_THAT(mixes[1].ratios[0], Catch::Matchers::WithinAbs(0.25, 1e-9));
+    REQUIRE_THAT(mixes[1].ratios[1], Catch::Matchers::WithinAbs(0.5, 1e-9));
+    REQUIRE_THAT(mixes[1].ratios[2], Catch::Matchers::WithinAbs(0.25, 1e-9));
+    // A 1 in token 5 is the retired same-layer flag, not a pattern: the pair prints by its percentage.
+    REQUIRE(mixes[2].components == std::vector<unsigned int>{1, 2});
+    REQUIRE_THAT(mixes[2].ratios[1], Catch::Matchers::WithinAbs(1. / 3., 1e-9));
+}
+
 TEST_CASE("Subdivided Snapmaker mixes turn on sub-layers and keep each pass within the height bounds", "[3mf][SnapmakerMix]")
 {
     // A 0.2 layer split into passes of 0.04 to 0.16: every share is between 20 and 80 %.
