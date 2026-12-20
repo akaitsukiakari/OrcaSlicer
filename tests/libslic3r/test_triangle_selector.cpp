@@ -54,6 +54,29 @@ TEST_CASE("Every extruder state survives a serialize/deserialize round trip", "[
     }
 }
 
+TEST_CASE("Facets split by state hold each painted facet under its state", "[TriangleSelector]")
+{
+    const TriangleMesh mesh = test_mesh();
+    TriangleSelector   selector(mesh);
+    selector.set_facet(0, EnforcerBlockerType::Extruder5);
+    selector.set_facet(1, EnforcerBlockerType(100));
+    selector.set_facet(2, EnforcerBlockerType(100));
+
+    std::vector<indexed_triangle_set> per_state;
+    selector.get_facets(per_state);
+
+    REQUIRE(per_state.size() == size_t(EnforcerBlockerType::ExtruderMax) + 1);
+    REQUIRE(per_state[5].indices.size() == 1);
+    REQUIRE(per_state[100].indices.size() == 2);
+    REQUIRE(per_state[0].indices.size() == mesh.its.indices.size() - 3);
+    for (const indexed_triangle_set &its : per_state)
+        for (const stl_triangle_vertex_indices &indices : its.indices)
+            for (int i = 0; i < 3; ++i)
+                REQUIRE(indices[i] < int(its.vertices.size()));
+    // The two facets of state 100 come out with their own vertices, in the order of the mesh.
+    REQUIRE(per_state[100].vertices[per_state[100].indices[0][0]] == mesh.its.vertices[mesh.its.indices[1][0]]);
+}
+
 TEST_CASE("Serialized data reports the extruder states it uses", "[TriangleSelector]")
 {
     const TriangleMesh mesh = test_mesh();
@@ -114,13 +137,14 @@ TEST_CASE("Extruder states above 17 are encoded in a second nibble", "[TriangleS
     REQUIRE(nibble_at(bitstream, 2) == state - 18);
 }
 
-// Model.cpp writes these hex strings into the 3MF for colored mesh imports; the selector must
-// decode exactly the states CONST_FILAMENTS assigns to them.
-TEST_CASE("Extruder states match the CONST_FILAMENTS hex encoding", "[TriangleSelector]")
+// Model.cpp writes these hex strings into the 3MF for colored mesh imports, and Snapmaker Orca
+// writes the longer ones for its color-mixing projects; the selector must decode them exactly.
+TEST_CASE("Extruder states match the hex encoding of colored mesh imports", "[TriangleSelector]")
 {
     struct Case { const char *hex; int state; };
     const auto c = GENERATE(values<Case>({
         {"8", 2}, {"0C", 3}, {"DC", 16}, {"EC", 17}, {"0FC", 18}, {"EFC", 32},
+        {"0FFC", 33}, {"CFFFFFFFC", 120}, {"4FFFFFFFFC", 127},
     }));
 
     // get_triangle_as_string emits the nibbles most significant first, so read the hex backwards.
@@ -138,6 +162,27 @@ TEST_CASE("Extruder states match the CONST_FILAMENTS hex encoding", "[TriangleSe
 
     INFO("Hex " << c.hex << " -> extruder " << c.state);
     REQUIRE(TriangleSelector::has_facets(data, EnforcerBlockerType(c.state)));
+    data.reset_used_states();
+    REQUIRE(data.update_used_states(0));
+    REQUIRE(data.used_states[size_t(c.state)]);
+}
+
+// Past 32 every further 15 states add one more 0b1111 chunk ahead of the last one.
+TEST_CASE("Extruder states above 32 chain more 0b1111 nibbles", "[TriangleSelector]")
+{
+    const int state = GENERATE(33, 47, 48, 120, 127);
+
+    TriangleSelector selector(test_mesh());
+    selector.set_facet(0, EnforcerBlockerType(state));
+    const std::vector<bool> bitstream = selector.serialize().bitstream;
+
+    INFO("Extruder " << state);
+    const size_t chained = size_t((state - 3) / 15);
+    REQUIRE(bitstream.size() == 4 * (2 + chained));
+    REQUIRE(nibble_at(bitstream, 0) == 0b1100);
+    for (size_t i = 1; i <= chained; ++i)
+        REQUIRE(nibble_at(bitstream, i) == 0b1111);
+    REQUIRE(nibble_at(bitstream, chained + 1) == (state - 3) % 15);
 }
 
 // Pack 4-bit codes into a bitstream, least significant bit first, in the order the decoder reads them.
@@ -148,6 +193,36 @@ static std::vector<bool> pack_nibbles(const std::vector<int> &nibbles)
         for (int bit = 0; bit < 4; ++bit)
             bitstream.push_back((nibble >> bit) & 1);
     return bitstream;
+}
+
+// Snapmaker Orca paints up to state 255. A state above what this build can paint reads as unpainted,
+// and the triangles after it still decode.
+TEST_CASE("A paint state past ExtruderMax reads as unpainted", "[TriangleSelector]")
+{
+    const int too_large = int(EnforcerBlockerType::ExtruderMax) + 73;
+    std::vector<int> leaf = {0b1100};
+    int rest = too_large - 3;
+    for (; rest >= 15; rest -= 15)
+        leaf.push_back(0b1111);
+    leaf.push_back(rest);
+
+    TriangleSelector::TriangleSplittingData data;
+    data.triangles_to_split.emplace_back(0, 0);
+    data.bitstream = pack_nibbles(leaf);
+    data.triangles_to_split.emplace_back(1, int(data.bitstream.size()));
+    const std::vector<bool> triangle_1 = pack_nibbles({0b1100, 5 - 3});
+    data.bitstream.insert(data.bitstream.end(), triangle_1.begin(), triangle_1.end());
+
+    int ibit = 4, state = 0;
+    REQUIRE(data.read_leaf_state(ibit, state));
+    REQUIRE(state == too_large);
+
+    const TriangleMesh mesh = test_mesh();
+    TriangleSelector   restored(mesh);
+    restored.deserialize(data);
+    REQUIRE(restored.num_facets(EnforcerBlockerType::Extruder5) == 1);
+    REQUIRE(restored.serialize().triangles_to_split.size() == 1);
+    REQUIRE(TriangleSelector::has_facets(data, EnforcerBlockerType::Extruder5));
 }
 
 TEST_CASE("A valid paint stream with nested splits round-trips bit for bit", "[TriangleSelector]")

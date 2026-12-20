@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <Eigen/Geometry>
 #include <Eigen/Core>
 #include <boost/container/small_vector.hpp>
@@ -1734,27 +1735,36 @@ indexed_triangle_set TriangleSelector::get_facets(EnforcerBlockerType state) con
 // BBS
 void TriangleSelector::get_facets(std::vector<indexed_triangle_set>& facets_per_type) const
 {
-    facets_per_type.clear();
+    // One pass sorts the leaves by state; the states then build their meshes one after the other, sharing one
+    // vertex map. Scanning every triangle once per state is too slow with as many states as ExtruderMax allows.
+    std::vector<std::vector<int>> triangles_per_type(size_t(EnforcerBlockerType::ExtruderMax) + 1);
+    for (int triangle_idx = 0; triangle_idx < int(m_triangles.size()); ++triangle_idx) {
+        const Triangle &tr = m_triangles[triangle_idx];
+        if (tr.valid() && !tr.is_split() && size_t(tr.get_state()) < triangles_per_type.size())
+            triangles_per_type[size_t(tr.get_state())].push_back(triangle_idx);
+    }
 
-    for (int type = (int)EnforcerBlockerType::NONE; type <= (int)EnforcerBlockerType::ExtruderMax; type++) {
-        facets_per_type.emplace_back();
-        indexed_triangle_set& its = facets_per_type.back();
-        std::vector<int> vertex_map(m_vertices.size(), -1);
-
-        for (const Triangle& tr : m_triangles) {
-            if (tr.valid() && !tr.is_split() && tr.get_state() == (EnforcerBlockerType)type) {
-                stl_triangle_vertex_indices indices;
-                for (int i = 0; i < 3; ++i) {
-                    int j = tr.verts_idxs[i];
-                    if (vertex_map[j] == -1) {
-                        vertex_map[j] = int(its.vertices.size());
-                        its.vertices.emplace_back(m_vertices[j].v);
-                    }
-                    indices[i] = vertex_map[j];
+    facets_per_type.assign(triangles_per_type.size(), indexed_triangle_set());
+    std::vector<int> vertex_map(m_vertices.size(), -1);
+    std::vector<int> mapped_vertices;
+    for (size_t type = 0; type < triangles_per_type.size(); ++type) {
+        indexed_triangle_set &its = facets_per_type[type];
+        for (const int triangle_idx : triangles_per_type[type]) {
+            stl_triangle_vertex_indices indices;
+            for (int i = 0; i < 3; ++i) {
+                int j = m_triangles[triangle_idx].verts_idxs[i];
+                if (vertex_map[j] == -1) {
+                    vertex_map[j] = int(its.vertices.size());
+                    its.vertices.emplace_back(m_vertices[j].v);
+                    mapped_vertices.push_back(j);
                 }
-                its.indices.emplace_back(indices);
+                indices[i] = vertex_map[j];
             }
+            its.indices.emplace_back(indices);
         }
+        for (const int j : mapped_vertices)
+            vertex_map[j] = -1;
+        mapped_vertices.clear();
     }
 }
 
@@ -1983,22 +1993,18 @@ TriangleSelector::TriangleSplittingData TriangleSelector::serialize() const {
 
                 if (n >= 3) {
                     assert(n <= int(EnforcerBlockerType::ExtruderMax));
-                    // Store "11" plus 4 bits of (n-3), which covers states 3..17. State 18 and
-                    // above set that nibble to 0b1111 and store (n-18) in a second nibble. This is
-                    // the encoding the CONST_FILAMENTS table in Model.cpp already writes for
-                    // colored mesh imports.
+                    // Store "11" plus (n-3) in 4 bit chunks: one 0b1111 chunk for every 15, then the
+                    // rest (see TriangleSplittingData::read_leaf_state). States 3..17 take one chunk
+                    // and 18..32 two, as get_real_filament_id in Model.cpp writes them.
                     data.bitstream.insert(data.bitstream.end(), { true, true });
                     auto &bitstream = data.bitstream;
                     auto push_nibble = [&bitstream](int value) {
                         for (size_t bit_idx = 0; bit_idx < 4; ++bit_idx)
                             bitstream.push_back(value & (uint64_t(0b0001) << bit_idx));
                     };
-                    if (n <= 17) {
-                        push_nibble(n - 3);
-                    } else {
+                    for (n -= 3; n >= 15; n -= 15)
                         push_nibble(0b1111);
-                        push_nibble(n - 18);
-                    }
+                    push_nibble(n);
                 } else {
                     // Simple case, compatible with PrusaSlicer 2.3.1 and older for storing paint on supports and seams.
                     // Store 2 bits of n.
@@ -2073,11 +2079,13 @@ void TriangleSelector::deserialize(const TriangleSplittingData &data,
                 corrupt = true;
             return n;
         };
-        // Decode a leaf state stored behind the "11" prefix: one nibble of (state-3) for states
-        // 3..17, or 0b1111 followed by a nibble of (state-18) above that.
-        auto decode_leaf_state = [&next_nibble]() {
-            const int nibble = next_nibble();
-            return EnforcerBlockerType(nibble == 0b1111 ? next_nibble() + 18 : nibble + 3);
+        // Decode a leaf state stored behind the "11" prefix. A state past ExtruderMax cannot be
+        // painted here; it reads as NONE like any state past max_ebt below.
+        auto decode_leaf_state = [&data, &ibit = ibit, &corrupt]() {
+            int state = 0;
+            if (! data.read_leaf_state(ibit, state))
+                corrupt = true;
+            return state > int(EnforcerBlockerType::ExtruderMax) ? EnforcerBlockerType::NONE : EnforcerBlockerType(state);
         };
 
         parents.clear();
@@ -2173,8 +2181,9 @@ void TriangleSelector::deserialize(const TriangleSplittingData &data,
 }
 
 bool TriangleSelector::TriangleSplittingData::update_used_states(const size_t bitstream_start_idx) {
-    int      ibit   = static_cast<int>(bitstream_start_idx);
-    uint64_t states = 0;
+    int ibit = static_cast<int>(bitstream_start_idx);
+    // Collected apart from used_states, which stays untouched when the stream turns out malformed.
+    std::bitset<size_t(EnforcerBlockerType::ExtruderMax) + 1> states;
     do {
         // Walk one triangle's tree depth-first, counting the nodes still to be read; a split node adds its children.
         for (int pending_nodes = 1; pending_nodes > 0; --pending_nodes) {
@@ -2190,25 +2199,15 @@ bool TriangleSelector::TriangleSplittingData::update_used_states(const size_t bi
             }
 
             int facet_state = code >> 2;
-            if (facet_state == 0b11) {
-                // Leaf behind the "11" prefix: one nibble of (state-3), or 0b1111 + (state-18).
-                int nibble;
-                if (!this->read_nibble(ibit, nibble))
-                    return false;
-                facet_state = nibble + 3;
-                if (nibble == 0b1111) {
-                    if (!this->read_nibble(ibit, nibble))
-                        return false;
-                    facet_state = nibble + 18;
-                }
-            }
-            states |= uint64_t(1) << facet_state;
+            if (facet_state == 0b11 && !this->read_leaf_state(ibit, facet_state))
+                return false;
+            if (facet_state <= int(EnforcerBlockerType::ExtruderMax))
+                states.set(size_t(facet_state));
         }
     } while (static_cast<size_t>(ibit) < this->bitstream.size());
 
-    // The leaf encoding tops out at state 33, so every state fits the 64-bit mask.
-    for (size_t state_idx = 0; state_idx < std::min<size_t>(this->used_states.size(), 64); ++state_idx)
-        if (states & (uint64_t(1) << state_idx))
+    for (size_t state_idx = 0; state_idx < std::min(this->used_states.size(), states.size()); ++state_idx)
+        if (states.test(state_idx))
             this->used_states[state_idx] = true;
     return true;
 }
@@ -2232,16 +2231,17 @@ bool TriangleSelector::has_facets(const TriangleSplittingData &data, const Enfor
         };
         // < 0 -> negative of a number of children
         // >= 0 -> state
-        auto num_children_or_state = [&next_nibble]() -> int {
+        auto num_children_or_state = [&next_nibble, &data, &ibit = ibit, &truncated]() -> int {
             int code               = next_nibble();
             int num_of_split_sides = code & 0b11;
             if (num_of_split_sides != 0)
                 return - num_of_split_sides - 1;
             if ((code & 0b1100) != 0b1100)
                 return code >> 2;
-            // Leaf behind the "11" prefix: one nibble of (state-3), or 0b1111 + (state-18).
-            const int nibble = next_nibble();
-            return nibble == 0b1111 ? next_nibble() + 18 : nibble + 3;
+            int state = 0;
+            if (! data.read_leaf_state(ibit, state))
+                truncated = true;
+            return state;
         };
 
         int state = num_children_or_state();

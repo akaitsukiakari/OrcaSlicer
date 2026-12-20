@@ -86,7 +86,7 @@ public:
     void data_changed(bool is_serializing) override;
 
     // The paint material limit follows EnforcerBlockerType::ExtruderMax: TriangleSelector
-    // serialization covers the extended (17..32) range through an escape nibble. Mixed-color
+    // serialization reaches states past 17 by chaining 0b1111 nibbles. Mixed-color
     // filaments occupy ordinary slots, so they draw from the same budget as physical ones.
     static const constexpr size_t EXTRUDERS_LIMIT = static_cast<size_t>(EnforcerBlockerType::ExtruderMax);
 

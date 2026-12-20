@@ -10,6 +10,7 @@
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
+#include "libslic3r/Format/SnapmakerMixedFilaments.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Utils.hpp"
@@ -3130,4 +3131,157 @@ TEST_CASE("A brim enforcer survives a project round trip as a modifier older sli
     ConfigSubstitutionContext ctxt{ForwardCompatibilitySubstitutionRule::Enable};
     REQUIRE_NOTHROW(config.set_deserialize("brim_enforcer", "1", ctxt));
     CHECK_FALSE(config.has("brim_enforcer"));
+}
+
+// A project's filaments as a Snapmaker Orca 3MF holds them: four physical filaments, no mixed slots.
+static DynamicPrintConfig snapmaker_project_config(double layer_height)
+{
+    DynamicPrintConfig config;
+    config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("filament_colour", new ConfigOptionStrings({"#00C3FF", "#F54399", "#141414", "#FAE727"}));
+    config.set_key_value("filament_settings_id", new ConfigOptionStrings({"Cyan", "Magenta", "Black", "Yellow"}));
+    config.set_key_value("nozzle_temperature", new ConfigOptionInts({220, 221, 222, 223}));
+    config.set_key_value("inherits_group", new ConfigOptionStrings({"print", "f1", "f2", "f3", "f4", "printer"}));
+    config.set_key_value("enable_mixed_color_sublayer", new ConfigOptionBool(false));
+    // Purge from filament i to filament j is 10 * i + j, so each entry names its pair.
+    std::vector<double> flush;
+    for (int from = 1; from <= 4; ++from)
+        for (int to = 1; to <= 4; ++to)
+            flush.push_back(from == to ? 0. : 10. * from + to);
+    config.set_key_value("flush_volumes_matrix", new ConfigOptionFloats(flush));
+    return config;
+}
+
+static std::vector<std::string> strings_of(const DynamicPrintConfig &config, const char *key)
+{
+    return config.option<ConfigOptionStrings>(key)->values;
+}
+
+TEST_CASE("Snapmaker mixes become mixed slots after the physical filaments", "[3mf][SnapmakerMix]")
+{
+    DynamicPrintConfig config = snapmaker_project_config(0.1);
+    // Magenta + yellow, 40 % yellow; cyan + magenta, 50 %; a deleted row; cyan, magenta and yellow by weight.
+    const SnapmakerMixOptions options{{"mixed_filament_definitions",
+                                       "2,4,1,1,40,0,g,w,m0,z0,xa0,xb0,d0,o0,u5,cm0;"
+                                       "1,2,1,1,50,0,g,w,m2,z2,xa0,xb0,d0,o0,u6,cm0;"
+                                       "1,3,1,1,50,0,g,w,m2,z2,xa0,xb0,d1,o0,u7,cm0;"
+                                       "1,2,1,1,5,0,g124,w5/10/85,m0,z0,xa0,xb0,d0,o0,u8,cm0"},
+                                      {"dithering_local_z_mode", "0"}};
+
+    REQUIRE(import_snapmaker_mixed_filaments(config, options) == 3);
+
+    // The deleted row has no virtual id, so the mixes are filaments 5, 6 and 7.
+    const std::vector<unsigned char> is_mixed = config.option<ConfigOptionBools>("filament_is_mixed")->values;
+    REQUIRE(is_mixed == std::vector<unsigned char>{0, 0, 0, 0, 1, 1, 1});
+    const std::vector<std::string> components = strings_of(config, "filament_mixed_components");
+    REQUIRE(components[4] == "2,4");
+    REQUIRE(components[5] == "1,2");
+    REQUIRE(components[6] == "1,2,4");
+
+    // Every per-filament option holds a value per slot, the mix's first component's.
+    REQUIRE(strings_of(config, "filament_colour").size() == 7);
+    REQUIRE(strings_of(config, "filament_settings_id") == std::vector<std::string>{"Cyan", "Magenta", "Black", "Yellow", "Magenta", "Cyan", "Cyan"});
+    REQUIRE(config.option<ConfigOptionInts>("nozzle_temperature")->values == std::vector<int>{220, 221, 222, 223, 221, 220, 220});
+    // The filament entries of the preset groups grow ahead of the printer's.
+    REQUIRE(strings_of(config, "inherits_group") == std::vector<std::string>{"print", "f1", "f2", "f3", "f4", "f2", "f1", "f1", "printer"});
+    // The purge matrix grows to 7 x 7, a mixed slot purging like its first component.
+    const std::vector<double> &flush = config.option<ConfigOptionFloats>("flush_volumes_matrix")->values;
+    REQUIRE(flush.size() == 49);
+    auto purge = [&flush](int from, int to) { return flush[(from - 1) * 7 + (to - 1)]; };
+    REQUIRE(purge(1, 2) == 12.);
+    REQUIRE(purge(5, 1) == 21.);
+    REQUIRE(purge(3, 6) == 31.);
+    REQUIRE(purge(5, 6) == 21.);
+    REQUIRE(purge(6, 7) == 0.);
+    REQUIRE_FALSE(config.opt_bool("enable_mixed_color_sublayer"));
+}
+
+TEST_CASE("Whole-layer Snapmaker mixes keep the layer cadence Snapmaker prints", "[3mf][SnapmakerMix]")
+{
+    // Snapmaker prints the minority component one layer in round(majority / minority) + 1.
+    struct Case { int percent_b; double share_b; };
+    const auto c = GENERATE(values<Case>({{50, 1. / 2.}, {40, 1. / 3.}, {30, 1. / 3.}, {25, 1. / 4.}, {80, 4. / 5.}, {5, 1. / 20.}}));
+    const std::string definition = "1,2,1,1," + std::to_string(c.percent_b) + ",0,g,w,m2,z0,xa0,xb0,d0,o0,u5,cm0";
+
+    const std::vector<SnapmakerMix> mixes = parse_snapmaker_mixes({{"mixed_filament_definitions", definition}}, 4, 0.1);
+
+    INFO(c.percent_b << " %");
+    REQUIRE(mixes.size() == 1);
+    REQUIRE_THAT(mixes.front().ratios[1], Catch::Matchers::WithinAbs(c.share_b, 1e-9));
+    REQUIRE_THAT(mixes.front().ratios[0] + mixes.front().ratios[1], Catch::Matchers::WithinAbs(1., 1e-9));
+}
+
+TEST_CASE("A Snapmaker manual pattern mixes its filaments by their share of the steps", "[3mf][SnapmakerMix]")
+{
+    // '1' and '2' are the row's a and b, '3' to '9' filament ids; comma groups (one per wall group) are averaged.
+    const std::vector<SnapmakerMix> mixes = parse_snapmaker_mixes(
+        {{"mixed_filament_definitions", "1,3,1,1,25,1112,g,w,m0,z0,xa0,xb0,d0,o0,u5,cm1;"
+                                        "1,2,1,1,50,1122,2244,g,w,m0,z0,xa0,xb0,d0,o0,u6,cm1;"
+                                        "1,2,1,1,40,1,g,w,m2,z0,xa0,xb0,d0,o0,u7,cm0"}},
+        4, 0.1);
+
+    REQUIRE(mixes.size() == 3);
+    REQUIRE(mixes[0].components == std::vector<unsigned int>{1, 3});
+    REQUIRE_THAT(mixes[0].ratios[0], Catch::Matchers::WithinAbs(0.75, 1e-9));
+    REQUIRE(mixes[1].components == std::vector<unsigned int>{1, 2, 4});
+    REQUIRE_THAT(mixes[1].ratios[0], Catch::Matchers::WithinAbs(0.25, 1e-9));
+    REQUIRE_THAT(mixes[1].ratios[1], Catch::Matchers::WithinAbs(0.5, 1e-9));
+    REQUIRE_THAT(mixes[1].ratios[2], Catch::Matchers::WithinAbs(0.25, 1e-9));
+    // A 1 in token 5 is the retired same-layer flag, not a pattern: the pair prints by its percentage.
+    REQUIRE(mixes[2].components == std::vector<unsigned int>{1, 2});
+    REQUIRE_THAT(mixes[2].ratios[1], Catch::Matchers::WithinAbs(1. / 3., 1e-9));
+}
+
+TEST_CASE("Subdivided Snapmaker mixes turn on sub-layers and keep each pass within the height bounds", "[3mf][SnapmakerMix]")
+{
+    // A 0.2 layer split into passes of 0.04 to 0.16: every share is between 20 and 80 %.
+    DynamicPrintConfig config = snapmaker_project_config(0.2);
+    const SnapmakerMixOptions options{{"mixed_filament_definitions",
+                                       "1,4,1,1,5,0,g,w,m0,z0,xa0,xb0,d0,o0,u5,cm0;"
+                                       "1,4,1,1,35,0,g,w,m0,z0,xa0,xb0,d0,o0,u6,cm0;"
+                                       "1,2,1,1,5,0,g124,w5/10/85,m0,z0,xa0,xb0,d0,o0,u7,cm0"},
+                                      {"dithering_local_z_mode", "1"},
+                                      {"mixed_filament_height_lower_bound", "0.04"},
+                                      {"mixed_filament_height_upper_bound", "0.16"}};
+
+    REQUIRE(import_snapmaker_mixed_filaments(config, options) == 3);
+    REQUIRE(config.opt_bool("enable_mixed_color_sublayer"));
+
+    const std::vector<SnapmakerMix> mixes = parse_snapmaker_mixes(options, 4, 0.2);
+    REQUIRE_THAT(mixes[0].ratios[1], Catch::Matchers::WithinAbs(0.2, 1e-9));
+    REQUIRE_THAT(mixes[1].ratios[1], Catch::Matchers::WithinAbs(0.35, 1e-9));
+    for (const double share : mixes[2].ratios)
+        REQUIRE(share >= 0.2 - 1e-9);
+    REQUIRE_THAT(mixes[2].ratios[0] + mixes[2].ratios[1] + mixes[2].ratios[2], Catch::Matchers::WithinAbs(1., 1e-9));
+}
+
+TEST_CASE("A Snapmaker gradient mix becomes a gradient slot", "[3mf][SnapmakerMix]")
+{
+    DynamicPrintConfig config = snapmaker_project_config(0.2);
+    const SnapmakerMixOptions options{{"mixed_filament_definitions", "2,1,1,1,29,0,g,w,m0,z2,xa0,xb0,d0,o0,u5,cm3,r1/0.6200/0.8000"},
+                                      {"dithering_local_z_mode", "1"}};
+
+    REQUIRE(import_snapmaker_mixed_filaments(config, options) == 1);
+
+    REQUIRE(strings_of(config, "filament_mixed_components")[4] == "2,1");
+    REQUIRE(config.option<ConfigOptionBools>("filament_mixed_gradient")->values[4]);
+    REQUIRE(strings_of(config, "filament_mixed_gradient_range")[4] == "0.6200,0.8000");
+}
+
+TEST_CASE("A project that already has mixed slots or no Snapmaker mixes is left alone", "[3mf][SnapmakerMix]")
+{
+    DynamicPrintConfig config = snapmaker_project_config(0.2);
+    const DynamicPrintConfig before = config;
+
+    SECTION("no mixes") {
+        REQUIRE(import_snapmaker_mixed_filaments(config, {{"dithering_local_z_mode", "1"}}) == 0);
+        REQUIRE(config == before);
+    }
+
+    SECTION("mixed slots of its own") {
+        config.set_key_value("filament_is_mixed", new ConfigOptionBools({false, false, false, true}));
+        const DynamicPrintConfig with_mixes = config;
+        REQUIRE(import_snapmaker_mixed_filaments(config, {{"mixed_filament_definitions", "1,2,1,1,50"}}) == 0);
+        REQUIRE(config == with_mixes);
+    }
 }
