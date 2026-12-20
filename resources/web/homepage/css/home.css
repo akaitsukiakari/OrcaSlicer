@@ -668,6 +668,7 @@ body.cloud-mode #LeftBoard
     text-overflow: ellipsis;
     overflow: hidden;
     word-break: break-all;
+	min-height: 229px; /* ORCA room for the hover actions under a one-line name: 184 + 5 + 40 */
 	position: relative;
 	margin: 8px 16px 8px 0; /*remove margin from left and Align contents with title*/
 }
@@ -740,7 +741,7 @@ body.cloud-mode #LeftBoard
 {
 	margin-top: 5px;
 	display: flex;
-	align-items: center;
+	align-items: flex-start; /* ORCA badge stays on the first line of a wrapped name */
 	min-width: 0;
 	overflow: hidden;
 }
@@ -749,11 +750,21 @@ body.cloud-mode #LeftBoard
 {
 	flex: 1 1 auto;
 	min-width: 0;
+	/* ORCA wrap long names over up to three lines instead of cutting them off at one */
+	height: auto;
+	max-height: 60px;
+	white-space: normal;
+	word-break: normal;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
 }
 
+/* ORCA hidden, not removed, so a card keeps its height while the actions cover its name */
 .FileItem:hover .FileNamePack, 
 .FileItem:hover .FileDate {
-	display: none; 
+	visibility: hidden; 
 }
 
 .FilePublishedBadge
@@ -856,10 +867,11 @@ body.cloud-mode #LeftBoard
 
 /*ORCA Hide filename and date on hover and show action buttons*/
 .FileActions {
-	position: relative; /* Allows mouse events for child elements and blocks parent evemts*/
+	position: absolute; /* Allows mouse events for child elements and blocks parent evemts*/
+	top: 189px; /* ORCA over the name: below the 184px image and the name's 5px margin */
+	left: 0;
 	display: none;
 	width: 100%;
-	margin-top: 5px;
 }
 
 .FileItem:hover .FileActions {
