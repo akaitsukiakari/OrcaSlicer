@@ -692,10 +692,18 @@ bool PrintObject::has_part_brim() const
 }
 
 //BBS: create all brims
+// ORCA: the brim one group of touching parts generated, before clipping, and the group's first-layer outline.
+// brim_match_part_filament gives a ring to the parts of its own group only.
+struct GroupBrimRing {
+    ExPolygons ring;
+    ExPolygons slices;
+};
+
 static ExPolygons outer_inner_brim_area(const Print& print,
     const float no_brim_offset, std::map<ObjectInstanceID, ExPolygons>& brimAreaMap,
     std::vector<std::pair<ObjectID, unsigned int>>& objPrintVec,
-    std::vector<unsigned int>& printExtruders)
+    std::vector<unsigned int>& printExtruders,
+    std::map<ObjectID, std::vector<GroupBrimRing>>& groupRings)
 {
     unsigned int support_material_extruder = printExtruders.front() + 1;
     Flow flow = print.brim_flow();
@@ -797,6 +805,7 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                     }
                     if (per_part)
                         append(objectIsland, offset_ex(*volume_group_slices, group_offset, jtRound, SCALED_RESOLUTION));
+                    const size_t group_brim_begin = brim_area_object.size();
                     for (const ExPolygon& ex_poly : *volume_group_slices) {
                             // BBS: additional brim width will be added if part's adhesion area is too small and brim is not generated
                             float brim_width_mod;
@@ -864,6 +873,15 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                                 append(no_brim_area_object, diff_ex(offset(ex_poly.contour, no_brim_offset), ex_poly_holes_reversed));
                             append(holes_object, ex_poly_holes_reversed);
                         }
+                    if (object->config().brim_match_part_filament.value && brim_area_object.size() > group_brim_begin) {
+                        // Painted ears are made for the whole object, so keep only those within this group's reach.
+                        const float reach = group_offset + std::max(group_width, float(scale_(object->config().brim_width.value))) +
+                                            2 * flow.scaled_spacing();
+                        groupRings[object->id()].push_back({ intersection_ex(ExPolygons(brim_area_object.begin() + group_brim_begin,
+                                                                                        brim_area_object.end()),
+                                                                             offset_ex(*volume_group_slices, reach)),
+                                                            *volume_group_slices });
+                    }
                     }
                 // ORCA: each part keeps its own gap; the bare footprint covers any part no group holds.
                 objectIsland = per_part ? union_ex(objectIsland, *brim_slices) :
@@ -1200,11 +1218,31 @@ static std::map<unsigned int, ExPolygons> part_filament_outlines(const Print& pr
     return outlines;
 }
 
-// ORCA: split one instance's brim area between the part filaments. An enforcer goes whole to the part it touches
-// most; the rest of the brim goes to the nearest part. What reaches no part keeps default_filament.
+// ORCA: give each piece of area to the nearest of parts, growing their outlines in steps. Returns what reaches none.
+static ExPolygons assign_to_nearest_part(ExPolygons area, const std::map<unsigned int, ExPolygons>& parts, coord_t step,
+    std::map<unsigned int, ExPolygons>& pieces)
+{
+    const BoundingBox bbox     = get_extents(area);
+    const coord_t     max_dist = bbox.defined ? coord_t(bbox.size().cast<double>().norm()) + step : 0;
+    for (coord_t dist = step; !area.empty() && !parts.empty() && dist <= max_dist; dist += step)
+        for (const auto& [filament, outline] : parts) {
+            ExPolygons piece = intersection_ex(area, offset_ex(outline, float(dist), jtRound, SCALED_RESOLUTION));
+            if (piece.empty())
+                continue;
+            area = diff_ex(area, piece);
+            append(pieces[filament], std::move(piece));
+        }
+    return area;
+}
+
+// ORCA: split one instance's brim area between the part filaments.
+// - An enforcer goes whole to the part it touches most.
+// - The brim a group of touching parts generated goes to the parts of that group only: whole when they share one
+//   filament, else to the nearest of them. So a brim passing another part never takes that part's filament.
+// - Anything else goes to the nearest part, and what reaches no part keeps default_filament.
 static std::vector<std::pair<unsigned int, ExPolygons>> split_brim_by_part_filament(ExPolygons remaining,
-    const std::map<unsigned int, ExPolygons>& parts, const ExPolygons& enforcers, unsigned int default_filament,
-    coord_t touch_distance, coord_t step)
+    const std::map<unsigned int, ExPolygons>& parts, const ExPolygons& enforcers, const std::vector<GroupBrimRing>& rings,
+    unsigned int default_filament, coord_t touch_distance, coord_t step)
 {
     std::map<unsigned int, ExPolygons> pieces;
     for (const ExPolygon& enforcer : union_ex(enforcers)) {
@@ -1224,18 +1262,24 @@ static std::vector<std::pair<unsigned int, ExPolygons>> split_brim_by_part_filam
         remaining = diff_ex(remaining, piece);
         append(pieces[best_filament], std::move(piece));
     }
-    // Grow every part outline in small steps so that each piece of brim goes to the part closest to it.
-    const BoundingBox bbox     = get_extents(remaining);
-    const coord_t     max_dist = bbox.defined ? coord_t(bbox.size().cast<double>().norm()) + step : 0;
-    for (coord_t dist = step; !remaining.empty() && !parts.empty() && dist <= max_dist; dist += step)
-        for (const auto& [filament, outline] : parts) {
-            ExPolygons piece = intersection_ex(remaining, offset_ex(outline, float(dist), jtRound, SCALED_RESOLUTION));
-            if (piece.empty())
-                continue;
-            remaining = diff_ex(remaining, piece);
-            append(pieces[filament], std::move(piece));
-        }
-    append(pieces[default_filament], std::move(remaining));
+    const double min_part_area = double(step) * double(step);
+    for (const GroupBrimRing& ring : rings) {
+        ExPolygons piece = intersection_ex(remaining, ring.ring);
+        if (piece.empty())
+            continue;
+        std::map<unsigned int, ExPolygons> group_parts;
+        for (const auto& [filament, outline] : parts)
+            if (ExPolygons own = intersection_ex(outline, ring.slices); area(own) > min_part_area)
+                group_parts.emplace(filament, std::move(own));
+        if (group_parts.empty())
+            continue;
+        remaining = diff_ex(remaining, piece);
+        if (group_parts.size() == 1)
+            append(pieces[group_parts.begin()->first], std::move(piece));
+        else
+            append(pieces[default_filament], assign_to_nearest_part(std::move(piece), group_parts, step, pieces));
+    }
+    append(pieces[default_filament], assign_to_nearest_part(std::move(remaining), parts, step, pieces));
 
     std::vector<std::pair<unsigned int, ExPolygons>> out;
     for (auto& [filament, piece] : pieces)
@@ -1265,9 +1309,10 @@ void make_brim(const Print& print, PrintTryCancel try_cancel, Polygons& islands_
         return;
 
     std::map<ObjectInstanceID, ExPolygons> brimAreaMap;
+    std::map<ObjectID, std::vector<GroupBrimRing>> groupRings;
     Flow                 flow = print.brim_flow();
     ExPolygons           islands_area_ex = outer_inner_brim_area(print,
-        float(flow.scaled_spacing()), brimAreaMap, objPrintVec, printExtruders);
+        float(flow.scaled_spacing()), brimAreaMap, objPrintVec, printExtruders, groupRings);
 
     if (!print.config().combine_brims) {
         ExPolygons claimed_area;
@@ -1342,8 +1387,18 @@ void make_brim(const Print& print, PrintTryCancel try_cancel, Polygons& islands_
             ExPolygons enforcers;
             append_and_translate(enforcers, object->brim_enforcers_footprint(), instance);
             const coord_t spacing = flow.scaled_spacing();
+            std::vector<GroupBrimRing> rings;
+            if (const auto rings_it = groupRings.find(object->id()); rings_it != groupRings.end()) {
+                rings = rings_it->second;
+                for (GroupBrimRing& ring : rings) {
+                    for (ExPolygon& expoly : ring.ring)
+                        expoly.translate(instance.shift_without_plate_offset());
+                    for (ExPolygon& expoly : ring.slices)
+                        expoly.translate(instance.shift_without_plate_offset());
+                }
+            }
             std::vector<std::pair<unsigned int, ExPolygons>> pieces = split_brim_by_part_filament(iter->second, parts, enforcers,
-                default_filament, scale_(object->config().brim_object_gap.value) + 2 * spacing, 2 * spacing);
+                rings, default_filament, scale_(object->config().brim_object_gap.value) + 2 * spacing, 2 * spacing);
             ExtrusionEntityCollection whole;
             auto& matched = (*partFilamentBrimsOut)[iter->first];
             for (const auto& [filament, piece] : pieces) {
