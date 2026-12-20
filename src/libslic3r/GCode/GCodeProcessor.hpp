@@ -201,9 +201,10 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         struct FilamentSequenceHash
         {
             uint64_t operator()(const std::vector<unsigned int>& layer_filament) const {
+                // Filament ids can pass 64 with mixed filament slots, so they are hashed rather than set as bits.
                 uint64_t key = 0;
                 for (auto& f : layer_filament)
-                    key |= (uint64_t(1) << f);
+                    key = key * 1099511628211ULL ^ uint64_t(f + 1);
                 return key;
             }
         };

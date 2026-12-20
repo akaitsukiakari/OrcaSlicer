@@ -111,6 +111,7 @@ namespace pt = boost::property_tree;
 #include <Eigen/Dense>
 #include "miniz_extension.hpp"
 #include "nlohmann/json.hpp"
+#include "SnapmakerMixedFilaments.hpp"
 
 #include "TextConfiguration.hpp"
 #include "EmbossShape.hpp"
@@ -2841,6 +2842,21 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 return;
             }
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", load project config file successfully from %1%\n") %dest_file;
+
+            // Snapmaker Orca keeps its color mixes in keys of its own, which load_from_json drops; turn them
+            // into mixed filament slots while the per-filament options still hold the project's filaments.
+            try {
+                boost::nowide::ifstream ifs(dest_file);
+                const nlohmann::json    j = nlohmann::json::parse(ifs);
+                SnapmakerMixOptions     snapmaker_options;
+                for (const std::string &key : snapmaker_mix_option_keys())
+                    if (auto it = j.find(key); it != j.end() && it->is_string())
+                        snapmaker_options.emplace(key, it->get<std::string>());
+                if (!snapmaker_options.empty())
+                    import_snapmaker_mixed_filaments(config, snapmaker_options);
+            } catch (const std::exception &e) {
+                BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": could not read Snapmaker mixed filaments: " << e.what();
+            }
 
             // Heal any gradient-curve slots corrupted by the legacy "|" separator collision
             // (see FilamentMixer::sanitize_mixed_gradient_curve_array). The 3MF JSON itself

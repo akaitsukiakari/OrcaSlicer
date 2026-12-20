@@ -102,10 +102,6 @@
 #define _L(s) Slic3r::I18N::translate(s)
 
 namespace Slic3r {
-const std::vector<std::string> CONST_FILAMENTS = {
-    "",   "4",  "8",  "0C", "1C",  "2C",  "3C",  "4C",  "5C",  "6C",  "7C",  "8C",  "9C",  "AC",  "BC",  "CC","DC",//16
-         "EC", "0FC", "1FC", "2FC", "3FC", "4FC", "5FC", "6FC", "7FC", "8FC", "9FC", "AFC", "BFC", "CFC", "DFC", "EFC",//32
-}; //      1                         5                                 10                                 15    16
     // BBS initialization of static variables
     std::map<size_t, ExtruderParams> Model::extruderParamsMap = { {0,{"",0,0}}};
     GlobalSpeedMap Model::printSpeedMap{};
@@ -3593,12 +3589,19 @@ void Model::setExtruderParams(const DynamicPrintConfig& config, int extruders_co
     }
 }
 
+// Paint data of one unsplit triangle painted with filament id, as TriangleSelector::serialize writes it and
+// get_triangle_as_string prints it, most significant nibble first: "4" and "8" for filaments 1 and 2, then the
+// "11" leaf code C behind (id-3) in chunks of 4 bits, each F adding 15 ("0C" is 3, "EC" 17, "0FC" 18).
 static void get_real_filament_id(const unsigned char &id, std::string &result) {
-    if (id < CONST_FILAMENTS.size()) {
-        result = CONST_FILAMENTS[id];
-    } else {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "check error:CONST_FILAMENTS out of array ";
+    static constexpr char hex_digits[] = "0123456789ABCDEF";
+    if (id > (unsigned char)EnforcerBlockerType::ExtruderMax) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "check error: filament id " << int(id) << " is past ExtruderMax";
         result = "";//error
+    } else if (id < 3) {
+        result = id == 0 ? "" : id == 1 ? "4" : "8";
+    } else {
+        const int n = id - 3;
+        result = std::string(1, hex_digits[n % 15]) + std::string(size_t(n / 15), 'F') + "C";
     }
 };
 

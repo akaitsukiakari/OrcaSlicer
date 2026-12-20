@@ -227,6 +227,8 @@ set(lisbslic3r_sources
     Format/bbs_3mf.cpp
     Format/bbs_3mf.hpp
     Format/ProjectStrategy.hpp
+    Format/SnapmakerMixedFilaments.cpp
+    Format/SnapmakerMixedFilaments.hpp
     format.hpp
     Format/OBJ.cpp
     Format/OBJ.hpp

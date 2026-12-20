@@ -342,8 +342,9 @@ namespace Slic3r
             // Hash dedup
             group_hashs.clear();
             for (auto& nf : nozzles_filaments) {
+                // Mixed filament slots can number past 64, so the filaments are hashed rather than set as bits.
                 uint64_t filament_mask = 0;
-                for (int filament : nf.second) filament_mask |= (1ULL << filament);
+                for (int filament : nf.second) filament_mask = filament_mask * 1099511628211ULL ^ uint64_t(filament + 1);
                 size_t gh = nozzles_hash[nf.first];
                 gh ^= (std::hash<uint64_t>{}(filament_mask) + GOLDEN_RATIO_32 + (gh << 6) + (gh >> 2));
                 group_hashs.emplace_back(gh);

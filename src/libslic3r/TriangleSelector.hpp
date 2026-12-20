@@ -28,9 +28,11 @@ enum class EnforcerBlockerType : int8_t {
     BLOCKER   = 2,
     // For the fuzzy skin, we use just two values (NONE and FUZZY_SKIN).
     FUZZY_SKIN = ENFORCER,
-    // States 3..17 are serialized into 6 bits using a 2 bit prefix code; states 18 and above use
-    // one additional nibble (see TriangleSelector::serialize). ExtruderMax matches the last entry
-    // of CONST_FILAMENTS in Model.cpp, which encodes the same range for colored mesh imports.
+    // States 3 and above are serialized behind a 2 bit "11" prefix as (state-3) in 4 bit chunks:
+    // each 0b1111 chunk adds 15 and another chunk follows (see TriangleSelector::serialize). States
+    // up to 32 use the same bits as the older one or two nibble encoding. Snapmaker Orca writes
+    // the same chained encoding for its color-mixing projects, which paint more than 100 slots.
+    // Only the first states have names; any value up to ExtruderMax is a valid filament.
     Extruder1 = ENFORCER,
     Extruder2 = BLOCKER,
     Extruder3,
@@ -63,7 +65,8 @@ enum class EnforcerBlockerType : int8_t {
     Extruder30,
     Extruder31,
     Extruder32,
-    ExtruderMax = Extruder32
+    // The largest value the int8_t underlying type holds.
+    ExtruderMax = 127
 };
 
 // Type alias for the state mapping array to improve code readability
@@ -338,6 +341,20 @@ public:
         // Update used states from the triangle trees stored between bitstream_start_idx and the end of the bitstream.
         // Returns false and leaves used states untouched if a tree is truncated or malformed.
         bool update_used_states(size_t bitstream_start_idx);
+
+        // Read the state of a leaf stored behind the "11" prefix, starting at bit index ibit, and
+        // advance ibit past it: chunks of 4 bits, each 0b1111 adding 15, then one chunk below 15,
+        // plus 3. Returns false when the stream ends first. The state may exceed ExtruderMax.
+        bool read_leaf_state(int &ibit, int &state) const {
+            state = 3;
+            int nibble = 0;
+            do {
+                if (!read_nibble(ibit, nibble))
+                    return false;
+                state += nibble;
+            } while (nibble == 0b1111);
+            return true;
+        }
 
         // Read the 4-bit code at bit index ibit (LSB first) and advance ibit past it.
         // Returns false without advancing when fewer than 4 bits remain.
