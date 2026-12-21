@@ -6142,6 +6142,8 @@ static void sync_spoolman_filaments(bool direct_sync, const std::map<int, AMSMap
 {
     auto& synced = Spoolman::synced_filaments();
     synced.clear();
+    // A warning about a spool of the last sync no longer holds; the next slice checks the new ones.
+    wxGetApp().plater()->get_notification_manager()->close_notification_of_type(NotificationType::SpoolmanShortSpool);
     const auto& slot_spools = Spoolman::slot_spools();
     if (slot_spools.empty())
         return;
@@ -6149,11 +6151,17 @@ static void sync_spoolman_filaments(bool direct_sync, const std::map<int, AMSMap
     auto slot_index = [](const std::string& ams_id, const std::string& slot_id) {
         return std::atoi(ams_id.c_str()) * 4 + std::atoi(slot_id.c_str());
     };
-    // Without a mapping, the filaments are the slots holding a known filament, in list order.
+    // Without a mapping, the filaments are the slots holding a known filament, in list order. An empty slot
+    // a pull-mode printer reports as a placeholder keeps its filament's place (PresetBundle::sync_ams_list),
+    // so it holds a place here too, with no spool.
     std::vector<int> list_slots;
-    for (const auto& entry : wxGetApp().preset_bundle->filament_ams_list)
-        if (!entry.second.opt_string("filament_id", 0u).empty())
-            list_slots.push_back(slot_index(entry.second.opt_string("ams_id", 0u), entry.second.opt_string("slot_id", 0u)));
+    for (const auto& entry : wxGetApp().preset_bundle->filament_ams_list) {
+        const auto& tray = entry.second;
+        if (!tray.opt_string("filament_id", 0u).empty())
+            list_slots.push_back(slot_index(tray.opt_string("ams_id", 0u), tray.opt_string("slot_id", 0u)));
+        else if (tray.has("filament_slot_placeholder") && tray.opt_bool("filament_slot_placeholder", 0u))
+            list_slots.push_back(-1);
+    }
 
     auto& bundle = *wxGetApp().preset_bundle;
     for (int i = 0; i < int(bundle.filament_presets.size()); ++i) {
