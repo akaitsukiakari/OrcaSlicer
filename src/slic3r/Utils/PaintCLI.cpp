@@ -179,6 +179,8 @@ void inspect_to_json(const Model &model, const std::vector<std::string> &source_
                                                       mmu_states(),       vol_painted);
             paints["fuzzy_skin"]       = inspect_layer(*mv, mv->fuzzy_skin_facets,
                                                       fuzzy_states(),     vol_painted);
+            paints["brim"]             = inspect_layer(*mv, mv->brim_facets,
+                                                      supports_states(),  vol_painted);
             vol["paints"] = std::move(paints);
             vol["painted_facets_total"] = vol_painted;
 

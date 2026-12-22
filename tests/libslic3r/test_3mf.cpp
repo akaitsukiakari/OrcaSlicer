@@ -3157,6 +3157,35 @@ static std::vector<std::string> strings_of(const DynamicPrintConfig &config, con
     return config.option<ConfigOptionStrings>(key)->values;
 }
 
+TEST_CASE("Brim painting survives a project round trip", "[3mf]")
+{
+    // A single model file, and one file per object (read by a separate importer).
+    const SaveStrategy strategy = GENERATE(SaveStrategy::Zip64 | SaveStrategy::Silence,
+                                           SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh);
+    ScopedSlic3rTemporaryDir temporary_dir("orca_brim_paint");
+    ScopedTemporaryDir backup_dir("orca_brim_paint_reload");
+    ScopedTemporaryFile file(".3mf");
+    Model source;
+    ModelObject *object = source.add_object();
+    ModelVolume *painted = object->add_volume(make_cube(10., 10., 10.));
+    // The same mesh without paint must not take over the paint of the first part.
+    ModelVolume *plain = object->add_volume(*painted);
+    object->add_instance();
+    TriangleSelector selector(painted->mesh());
+    selector.set_facet(3, EnforcerBlockerType::ENFORCER);
+    selector.set_facet(7, EnforcerBlockerType::BLOCKER);
+    REQUIRE(painted->brim_facets.set(selector));
+    REQUIRE_FALSE(plain->is_brim_painted());
+    store_project(source, file.string(), strategy);
+
+    Model restored;
+    REQUIRE(load_project(file.string(), restored, backup_dir));
+    REQUIRE(restored.objects.size() == 1);
+    REQUIRE(restored.objects.front()->volumes.size() == 2);
+    CHECK(restored.objects.front()->volumes[0]->brim_facets.get_data() == painted->brim_facets.get_data());
+    CHECK_FALSE(restored.objects.front()->volumes[1]->is_brim_painted());
+}
+
 TEST_CASE("Snapmaker mixes become mixed slots after the physical filaments", "[3mf][SnapmakerMix]")
 {
     DynamicPrintConfig config = snapmaker_project_config(0.1);

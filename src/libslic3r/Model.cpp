@@ -1689,6 +1689,11 @@ bool ModelObject::is_fuzzy_skin_painted() const
     return std::any_of(this->volumes.cbegin(), this->volumes.cend(), [](const ModelVolume *mv) { return mv->is_fuzzy_skin_painted(); });
 }
 
+bool ModelObject::is_brim_painted() const
+{
+    return std::any_of(this->volumes.cbegin(), this->volumes.cend(), [](const ModelVolume *mv) { return mv->is_brim_painted(); });
+}
+
 bool ModelObject::has_individual_part_settings() const
 {
     // Copying objects gives them filament 1, and merging copies it to their parts.
@@ -1702,7 +1707,7 @@ bool ModelObject::has_individual_part_settings() const
         return keys > 0 && !same_filament;
     });
     return part_settings || this->is_fdm_support_painted() || this->is_seam_painted() || this->is_mm_painted() ||
-        this->is_fuzzy_skin_painted();
+        this->is_fuzzy_skin_painted() || this->is_brim_painted();
 }
 
 bool ModelObject::hides_imported_parts() const
@@ -2256,6 +2261,7 @@ void ModelObject::convert_units(ModelObjectPtrs& new_objects, ConversionType con
             vol->seam_facets.assign(volume->seam_facets);
             vol->mmu_segmentation_facets.assign(volume->mmu_segmentation_facets);
             vol->fuzzy_skin_facets.assign(volume->fuzzy_skin_facets);
+            vol->brim_facets.assign(volume->brim_facets);
             vol->painted_modifier_facets.assign(volume->painted_modifier_facets);
             vol->painted_modifier_depth = volume->painted_modifier_depth;
             vol->painted_modifier_host  = volume->painted_modifier_host;
@@ -2376,6 +2382,7 @@ void ModelVolume::reset_extra_facets()
     this->seam_facets.reset();
     this->mmu_segmentation_facets.reset();
     this->fuzzy_skin_facets.reset();
+    this->brim_facets.reset();
     this->painted_modifier_facets.reset();
     // Texture-displacement paint data has no remap-across-topology-change support yet (see
     // build_texture_displacement()'s documented limitation), so it must be dropped here rather
@@ -2397,6 +2404,7 @@ std::optional<TriangleSelector::SavedPainting> ModelVolume::save_painting() cons
         sp.seam             = seam_facets.get_data();
         sp.mmu              = mmu_segmentation_facets.get_data();
         sp.fuzzy            = fuzzy_skin_facets.get_data();
+        sp.brim             = brim_facets.get_data();
         sp.painted_modifier = painted_modifier_facets.get_data();
         return sp;
     }
@@ -2431,6 +2439,7 @@ void ModelVolume::restore_painting(const std::optional<TriangleSelector::SavedPa
     remap_one(saved->seam,      seam_facets);
     remap_one(saved->mmu,       mmu_segmentation_facets);
     remap_one(saved->fuzzy,     fuzzy_skin_facets);
+    remap_one(saved->brim,      brim_facets);
     remap_one(saved->painted_modifier, painted_modifier_facets);
 }
 
@@ -2565,6 +2574,7 @@ void ModelObject::split(ModelObjectPtrs* new_objects, const bool remap_paint)
                 COPY_FACETS(seam_facets);
                 COPY_FACETS(mmu_segmentation_facets);
                 COPY_FACETS(fuzzy_skin_facets);
+                COPY_FACETS(brim_facets);
             } else if (saved_painting) {
                 // Geometry changed, attempt to remap them to the new mesh
                 new_vol->restore_painting(saved_painting);
@@ -3363,6 +3373,7 @@ void ModelVolume::assign_new_unique_ids_recursive()
     seam_facets.set_new_unique_id();
     mmu_segmentation_facets.set_new_unique_id();
     fuzzy_skin_facets.set_new_unique_id();
+    brim_facets.set_new_unique_id();
     painted_modifier_facets.set_new_unique_id();
     // As set_new_unique_id() already does: the undo/redo stack stores FacetsAnnotation contents keyed
     // by ObjectID, so a clone left sharing these ids with its source can be handed the source's mask
@@ -4597,6 +4608,13 @@ bool model_fuzzy_skin_data_changed(const ModelObject &mo, const ModelObject &mo_
     return model_property_changed(mo, mo_new,
         [](const ModelVolumeType t) { return t == ModelVolumeType::MODEL_PART; },
         [](const ModelVolume &mv_old, const ModelVolume &mv_new){ return mv_old.fuzzy_skin_facets.timestamp_matches(mv_new.fuzzy_skin_facets); });
+}
+
+bool model_brim_painting_data_changed(const ModelObject &mo, const ModelObject &mo_new)
+{
+    return model_property_changed(mo, mo_new,
+        [](const ModelVolumeType t) { return t == ModelVolumeType::MODEL_PART; },
+        [](const ModelVolume &mv_old, const ModelVolume &mv_new){ return mv_old.brim_facets.timestamp_matches(mv_new.brim_facets); });
 }
 
 bool model_painted_modifier_data_changed(const ModelObject &mo, const ModelObject &mo_new)

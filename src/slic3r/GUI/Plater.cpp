@@ -12548,6 +12548,7 @@ Plater::ReplaceResult Plater::priv::replace_volume_with_stl(int object_idx, int 
         new_volume->seam_facets.assign(old_volume->seam_facets);
         new_volume->mmu_segmentation_facets.assign(old_volume->mmu_segmentation_facets);
         new_volume->fuzzy_skin_facets.assign(old_volume->fuzzy_skin_facets);
+        new_volume->brim_facets.assign(old_volume->brim_facets);
     }
     std::swap(old_model_object->volumes[volume_idx], old_model_object->volumes.back());
     old_model_object->delete_volume(old_model_object->volumes.size() - 1);
@@ -23488,15 +23489,17 @@ void Plater::clear_before_change_mesh(int obj_idx)
 {
     ModelObject* mo = model().objects[obj_idx];
 
-    // If there are custom supports/seams/mmu/fuzzy skin segmentation, remove them. Fixed mesh
+    // If there are custom supports/seams/mmu/fuzzy skin/brim segmentation, remove them. Fixed mesh
     // may be different and they would make no sense.
     bool paint_removed = false;
     for (ModelVolume* mv : mo->volumes) {
-        paint_removed |= ! mv->supported_facets.empty() || ! mv->seam_facets.empty() || ! mv->mmu_segmentation_facets.empty() || !mv->fuzzy_skin_facets.empty();
+        paint_removed |= ! mv->supported_facets.empty() || ! mv->seam_facets.empty() || ! mv->mmu_segmentation_facets.empty() || !mv->fuzzy_skin_facets.empty() ||
+                         !mv->brim_facets.empty();
         mv->supported_facets.reset();
         mv->seam_facets.reset();
         mv->mmu_segmentation_facets.reset();
         mv->fuzzy_skin_facets.reset();
+        mv->brim_facets.reset();
     }
     if (paint_removed)
         notify_painting_removed();

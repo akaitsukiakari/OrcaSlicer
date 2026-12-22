@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <catch2/catch_all.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -48,6 +49,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 
 using namespace Slic3r::Test;
 using namespace Slic3r;
@@ -448,6 +450,152 @@ TEST_CASE("Changing a part's brim or adding a brim enforcer regenerates the brim
     CHECK(print.apply(model, config) != PrintBase::APPLY_STATUS_UNCHANGED);
     print.process();
     CHECK_FALSE(brim_points(print).empty());
+}
+
+// Paints the facets of a part for which pred(centroid, normal) holds, in mesh coordinates.
+static void paint_brim(ModelVolume &volume, EnforcerBlockerType type, const std::function<bool(const Vec3f &, const Vec3f &)> &pred)
+{
+    const indexed_triangle_set &its = volume.mesh().its;
+    TriangleSelector            selector(volume.mesh());
+    selector.deserialize(volume.brim_facets.get_data(), false);
+    for (int i = 0; i < int(its.indices.size()); ++ i) {
+        const Vec3f centroid = (its.vertices[its.indices[i][0]] + its.vertices[its.indices[i][1]] + its.vertices[its.indices[i][2]]) / 3.f;
+        if (pred(centroid, its_face_normal(its, i)))
+            selector.set_facet(i, type);
+    }
+    volume.brim_facets.set(selector);
+}
+
+// One part: a 40 mm square frame of 5 mm bars around a 4 mm post, 13 mm clear of the bars, all 5 mm tall.
+static ModelObject &place_frame_and_post(const DynamicPrintConfig &config, Print &print, Model &model)
+{
+    TriangleMesh mesh;
+    const std::vector<std::array<double, 4>> footprints{ { 0., 0., 40., 5. }, { 0., 35., 40., 5. }, { 0., 4., 5., 32. }, { 35., 4., 5., 32. }, { 18., 18., 4., 4. } };
+    for (const auto &[x, y, dx, dy] : footprints) {
+        TriangleMesh bar = make_cube(dx, dy, 5.);
+        bar.translate(float(x), float(y), 0.f);
+        mesh.merge(bar);
+    }
+    init_print({ mesh }, print, model, config, nullptr, false);
+    return *model.objects.front();
+}
+
+TEST_CASE("Painting a post inside an opening to block its brim keeps the brim around the outside", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelVolume &volume = *place_frame_and_post(config, print, model).volumes.front();
+    print.apply(model, config);
+    print.process();
+    // The post is an island of its own, so its outside gets a brim within the frame's hole.
+    REQUIRE(brim_enters_first_layer_hole(print));
+    const auto outside_points = [&print]() {
+        BoundingBox frame;
+        for (const BoundingBox &island : first_layer_islands(print))
+            frame.merge(island);
+        return count_points(brim_points(print), [&frame](const Point &p) { return ! frame.contains(p); });
+    };
+    const size_t outside = outside_points();
+    REQUIRE(outside > 0);
+
+    // Either way of painting the post works: its walls, or only its bottom.
+    const bool   bottom = GENERATE(false, true);
+    const Vec3f  center = volume.mesh().bounding_box().center().cast<float>();
+    paint_brim(volume, EnforcerBlockerType::BLOCKER, [&](const Vec3f &c, const Vec3f &n) {
+        return std::max(std::abs(c.x() - center.x()), std::abs(c.y() - center.y())) < 3.f && (bottom ? n.z() < -0.9f : std::abs(n.z()) < 0.1f);
+    });
+    CHECK(print.apply(model, config) != PrintBase::APPLY_STATUS_UNCHANGED);
+    print.process();
+    CHECK_FALSE(brim_enters_first_layer_hole(print));
+    CHECK(outside_points() == outside);
+}
+
+TEST_CASE("Painting one wall sets the brim along that wall only", "[SkirtBrim]")
+{
+    const bool enforce = GENERATE(true, false);
+    CAPTURE(enforce);
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", enforce ? "no_brim" : "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelObject &object = place_cube_parts({ 0. }, config, print, model);
+    paint_brim(*object.volumes.front(), enforce ? EnforcerBlockerType::ENFORCER : EnforcerBlockerType::BLOCKER,
+               [](const Vec3f &, const Vec3f &n) { return n.x() > 0.9f; });
+    print.apply(model, config);
+    print.process();
+
+    const std::vector<BoundingBox> islands = first_layer_islands(print);
+    REQUIRE(islands.size() == 1);
+    const BoundingBox box       = islands.front();
+    const Points      points    = brim_points(print);
+    // Paint reaches around the corners by the matching tolerance only.
+    const coord_t     tolerance = scaled(1.);
+    const auto        beside    = [&](const Point &p) { return p.y() > box.min.y() + tolerance && p.y() < box.max.y() - tolerance; };
+    const size_t      right     = count_points(points, [&](const Point &p) { return p.x() > box.max.x() && p.y() >= box.min.y() - tolerance && p.y() <= box.max.y() + tolerance; });
+    const size_t      left      = count_points(points, [&](const Point &p) { return p.x() < box.min.x() - tolerance; });
+    // The brim rounds the corner at the end of a painted wall, so leave that corner out.
+    const size_t      front     = count_points(points, [&](const Point &p) { return p.y() < box.min.y() - tolerance && p.x() < box.max.x() - tolerance; });
+    if (enforce) {
+        CHECK(right > 0);
+        CHECK(left == 0);
+        CHECK(front == 0);
+        // As wide as the brim width.
+        CHECK(get_extents(points).max.x() > box.max.x() + scaled(2.));
+        CHECK(get_extents(points).max.x() < box.max.x() + scaled(3.5));
+    } else {
+        CHECK(count_points(points, [&](const Point &p) { return p.x() > box.max.x() + scaled(0.05) && beside(p); }) == 0);
+        CHECK(left > 0);
+        CHECK(front > 0);
+    }
+}
+
+TEST_CASE("Painted hole edges get a brim with an outer-only brim type", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    init_print({ Slic3r::Test::mesh(TestMesh::cube_with_hole) }, print, model, config, nullptr, false);
+    ModelVolume &volume = *model.objects.front()->volumes.front();
+    print.apply(model, config);
+    print.process();
+    REQUIRE_FALSE(brim_enters_first_layer_hole(print));
+
+    const BoundingBoxf3 bbox = volume.mesh().bounding_box();
+    paint_brim(volume, EnforcerBlockerType::ENFORCER, [&bbox](const Vec3f &c, const Vec3f &n) {
+        return std::abs(n.z()) < 0.1f && c.x() > bbox.min.x() + 0.1 && c.x() < bbox.max.x() - 0.1 && c.y() > bbox.min.y() + 0.1 && c.y() < bbox.max.y() - 0.1;
+    });
+    print.apply(model, config);
+    print.process();
+    CHECK(brim_enters_first_layer_hole(print));
+}
+
+TEST_CASE("Brim paint above the first layer or erased changes nothing", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelVolume &volume = *place_cube_parts({ 0. }, config, print, model).volumes.front();
+    print.apply(model, config);
+    print.process();
+    const Points unpainted = brim_points(print);
+    REQUIRE_FALSE(unpainted.empty());
+
+    const bool erased = GENERATE(false, true);
+    if (erased) {
+        paint_brim(volume, EnforcerBlockerType::BLOCKER, [](const Vec3f &, const Vec3f &) { return true; });
+        print.apply(model, config);
+        print.process();
+        REQUIRE(brim_points(print).empty());
+        volume.brim_facets.reset();
+    } else
+        paint_brim(volume, EnforcerBlockerType::BLOCKER, [](const Vec3f &, const Vec3f &n) { return n.z() > 0.9f; });
+    print.apply(model, config);
+    print.process();
+    CHECK(brim_points(print) == unpainted);
 }
 
 TEST_CASE("Uncombined neighboring brims precede their respective objects", "[SkirtBrim]")

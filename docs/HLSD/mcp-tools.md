@@ -159,7 +159,7 @@ remembered plate type and the plates on the global type. It takes only the types
 | `object_clone` | Copy objects as new objects, as the Clone dialog does | targets; `count`, `arrange` |
 | `object_reload_from_disk` | Load parts again from the files they came from | targets; `all` |
 | `object_arrange` | Arrange every unlocked plate, or one, or fill an object's plate with more of it | `plates`; `spacing`, `rotate`, `align_y`, `multi_material`; `fill_object`, `fill_with`: instances, copies |
-| `object_paint` | Open a painting gizmo on an object's instance | `type`: supports, seam, color, fuzzy_skin; `object`, `instance` |
+| `object_paint` | Open a painting gizmo on an object's instance | `type`: supports, seam, color, fuzzy_skin, brim; `object`, `instance` |
 | `object_measure` | Open the Measure gizmo on objects, or on the selection as it is | targets |
 | `object_simplify` | Open the Simplify gizmo on a part | `object`, `part` |
 | `object_cut` | Cut an instance along a plane, as the Cut gizmo's Perform cut does, or open the Cut gizmo on it | `object`, `instance`; acting: `z` or `plane`, `keep`: both, upper, lower; `upper`, `lower`: as_cut, place_on_cut, flip; `to_parts` |
@@ -1030,7 +1030,7 @@ set as it is):
 | the connection dialog's Test | `printer_test_host` |
 | the Device tab's status, Pause, Resume and Stop | `printer_status`, `print_pause`, `print_resume`, `print_stop` |
 | Cut, Lay on Face, Brim Ears, Measure, Simplify, Mesh Boolean | `object_cut`, `object_lay_on_face`, `object_set_brim_ears`, `object_measure`, `object_simplify`, `part_boolean` |
-| Support Painting, Seam Painting, Color Painting, Paint-on fuzzy skin | `object_paint {type}`: supports, seam, color, fuzzy_skin |
+| Support Painting, Seam Painting, Color Painting, Paint-on fuzzy skin, Brim painting | `object_paint {type}`: supports, seam, color, fuzzy_skin, brim |
 | Install Plugin | `app_open_web_page {page: "plugin_hub"}`, which opens the plugin hub's page in the browser |
 | Fit Bed to View, Toggle Perspective, Reset Window Layout, Go to tab, Go to layer | `view_set {camera: "fit_bed"}`, `{projection: "toggle"}`, `{layout: "default"}`, `{tab}`, `{layer_percent}` |
 | Open Preset Bundle | `window_open {window: "preset_bundle"}` |

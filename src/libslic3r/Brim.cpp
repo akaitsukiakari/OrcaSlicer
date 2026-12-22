@@ -43,6 +43,7 @@
 #include "Surface.hpp"
 #include "SurfaceCollection.hpp"
 #include "TriangleMesh.hpp"
+#include "TriangleSelector.hpp"
 
 #ifndef NDEBUG
     // #define BRIM_DEBUG_TO_SVG
@@ -682,11 +683,118 @@ static PartBrimSettings group_brim_settings(const PrintObject &object, const std
     return *best;
 }
 
+// ORCA: whether any facet of a part is painted to get a brim (ENFORCER) or none (BLOCKER).
+static bool paints_brim(const ModelVolume &volume, EnforcerBlockerType type)
+{
+    // Clearing the paint leaves used_states as it was, so check for paint first.
+    return volume.is_model_part() && volume.is_brim_painted() &&
+        volume.brim_facets.get_data().used_states[static_cast<size_t>(type)];
+}
+
+// ORCA: the outline of the painted facets where they pass through the first layer, seen from above and grown by
+// tolerance, in the frame of the layer slices.
+static Polygons painted_first_layer_footprint(const PrintObject &object, const std::vector<ModelVolume*> &volumes,
+    EnforcerBlockerType type, float tolerance)
+{
+    const Layer &layer = *object.layers().front();
+    const double z_max = layer.slice_z + 0.5 * layer.height;
+    Polygons     areas;
+    Polylines    walls;
+    for (const ModelVolume *volume : volumes) {
+        if (! paints_brim(*volume, type))
+            continue;
+        const indexed_triangle_set painted = volume->brim_facets.get_facets_strict(*volume, type);
+        const Transform3d          trafo   = object.trafo_sliced() * volume->get_matrix();
+        for (const stl_triangle_vertex_indices &face : painted.indices) {
+            std::vector<Vec3d> facet;
+            for (int i = 0; i < 3; ++ i)
+                facet.emplace_back(trafo * painted.vertices[face[i]].cast<double>());
+            // Cut away what is above the first layer, and below the bed on a sunken object.
+            for (const auto &[sign, limit] : { std::pair<double, double>(1., z_max), std::pair<double, double>(-1., EPSILON) }) {
+                std::vector<Vec3d> kept;
+                for (size_t i = 0; i < facet.size(); ++ i) {
+                    const Vec3d &a  = facet[i];
+                    const Vec3d &b  = facet[(i + 1) % facet.size()];
+                    const double da = sign * a.z() - limit;
+                    const double db = sign * b.z() - limit;
+                    if (da <= 0.)
+                        kept.emplace_back(a);
+                    if ((da < 0. && db > 0.) || (da > 0. && db < 0.))
+                        kept.emplace_back(a + (b - a) * (da / (da - db)));
+                }
+                facet = std::move(kept);
+            }
+            if (facet.size() < 2)
+                continue;
+            Points points;
+            for (const Vec3d &p : facet)
+                points.emplace_back(Point::new_scale(p.x(), p.y()));
+            // A wall projects to a line, which has no area to grow.
+            Line longest(points.front(), points.front());
+            for (size_t i = 0; i < points.size(); ++ i)
+                for (size_t j = i + 1; j < points.size(); ++ j)
+                    if (Line line(points[i], points[j]); line.length() > longest.length())
+                        longest = line;
+            walls.emplace_back(longest.a, longest.b);
+            if (Polygon area(std::move(points)); std::abs(area.area()) > longest.length() * SCALED_EPSILON) {
+                area.make_counter_clockwise();
+                areas.emplace_back(std::move(area));
+            }
+        }
+    }
+    Polygons footprint = offset(areas, tolerance, jtRound, SCALED_RESOLUTION);
+    append(footprint, offset(walls, tolerance, jtRound, SCALED_RESOLUTION, etOpenRound));
+    return union_(footprint);
+}
+
+// ORCA: the stretches of a closed outline inside area. An outline inside it all around comes back closed.
+static Polylines outline_stretches(const Polygon &outline, const Polygons &area)
+{
+    Polylines stretches = intersection_pl(Polylines{ outline.split_at_first_point() }, area);
+    // Join the stretches that meet, as they do where the outline was opened. Clipping may have reversed some.
+    for (size_t i = 0; i < stretches.size(); ++ i)
+        for (size_t j = i + 1; j < stretches.size();) {
+            Polyline &stretch = stretches[i];
+            Polyline &next    = stretches[j];
+            if (stretch.first_point() == next.first_point() || stretch.first_point() == next.last_point())
+                stretch.reverse();
+            if (stretch.last_point() == next.last_point())
+                next.reverse();
+            if (stretch.last_point() == next.first_point()) {
+                append(stretch.points, Points(next.points.begin() + 1, next.points.end()));
+                stretches.erase(stretches.begin() + j);
+                j = i + 1;
+            } else
+                ++ j;
+        }
+    return stretches;
+}
+
+// ORCA: the band of a given width along stretches of an outline, starting gap away from it: outside a contour,
+// inside a hole (given counter-clockwise).
+static ExPolygons band_along_outline(const Polygon &outline, bool is_hole, const Polylines &stretches, float gap, float width)
+{
+    if (stretches.empty() || width <= 0.f)
+        return {};
+    const ExPolygons edge = offset_ex(outline, is_hole ? -gap : gap, jtRound, SCALED_RESOLUTION);
+    if (stretches.size() == 1 && stretches.front().is_closed())
+        return is_hole ? diff_ex(edge, offset_ex(outline, -gap - width)) :
+                         diff_ex(offset_ex(edge, width, jtRound, SCALED_RESOLUTION), edge);
+    const Polygons reach = offset(stretches, gap + width, jtRound, SCALED_RESOLUTION, etOpenButt);
+    ExPolygons     band  = is_hole ? intersection_ex(edge, reach) : diff_ex(reach, edge);
+    // The reach crosses a thin wall to its other side. Keep only what lies along the stretches.
+    const Polygons along = offset(stretches, gap + scaled<float>(0.1), jtRound, SCALED_RESOLUTION, etOpenButt);
+    band.erase(std::remove_if(band.begin(), band.end(), [&along](const ExPolygon &piece) {
+        return intersection_ex(ExPolygons{ piece }, along).empty();
+    }), band.end());
+    return band;
+}
+
 bool PrintObject::has_part_brim() const
 {
     const ModelObject &model_object = *this->model_object();
     return std::any_of(model_object.volumes.begin(), model_object.volumes.end(), [this, &model_object](const ModelVolume *volume) {
-        return volume->is_brim_enforcer() ||
+        return volume->is_brim_enforcer() || paints_brim(*volume, EnforcerBlockerType::ENFORCER) ||
             (has_own_brim_settings(*volume) && part_brim_enabled(part_brim_settings(this->config(), *volume), model_object));
     });
 }
@@ -806,7 +914,16 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                     if (per_part)
                         append(objectIsland, offset_ex(*volume_group_slices, group_offset, jtRound, SCALED_RESOLUTION));
                     const size_t group_brim_begin = brim_area_object.size();
+                    // ORCA: edges painted to get a brim or none. The outline may sit off the walls by the compensations.
+                    const float    paint_tolerance = scaled<float>(0.1 + std::abs(object->config().elefant_foot_compensation.value) +
+                        std::max(std::abs(object->config().xy_hole_compensation.value), std::abs(object->config().xy_contour_compensation.value)));
+                    const Polygons paint_blocked   = painted_first_layer_footprint(*object, groupVolumePtrs, EnforcerBlockerType::BLOCKER, paint_tolerance);
+                    Polygons       paint_enforced  = painted_first_layer_footprint(*object, groupVolumePtrs, EnforcerBlockerType::ENFORCER, paint_tolerance);
+                    if (! paint_blocked.empty() && ! paint_enforced.empty())
+                        paint_enforced = diff(paint_enforced, paint_blocked);
                     for (const ExPolygon& ex_poly : *volume_group_slices) {
+                            const size_t poly_brim_begin    = brim_area_object.size();
+                            const size_t poly_no_brim_begin = no_brim_area_object.size();
                             // BBS: additional brim width will be added if part's adhesion area is too small and brim is not generated
                             float brim_width_mod;
                             if (group_width < scale_(5.) && group_kind.is_auto && groupHeight > 10.) {
@@ -872,6 +989,32 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                             if (!group_kind.outer)
                                 append(no_brim_area_object, diff_ex(offset(ex_poly.contour, no_brim_offset), ex_poly_holes_reversed));
                             append(holes_object, ex_poly_holes_reversed);
+                            // ORCA: painted edges override the brim type.
+                            if (! paint_blocked.empty() || ! paint_enforced.empty()) {
+                                // An automatic brim may work out to no width.
+                                const float enforced_width = brim_width_mod > 0.f ? brim_width_mod :
+                                    float(scale_(floor(object->config().brim_width.value / flowWidth / 2) * flowWidth * 2));
+                                const float blocked_width  = std::max(brim_width_mod, group_width) + 2 * scaled_flow_width;
+                                ExPolygons  enforced, blocked, kept_clear;
+                                auto paint_outline = [&](const Polygon &outline, bool is_hole) {
+                                    append(enforced, band_along_outline(outline, is_hole, outline_stretches(outline, paint_enforced), group_offset, enforced_width));
+                                    const Polylines stretches = outline_stretches(outline, paint_blocked);
+                                    append(blocked, band_along_outline(outline, is_hole, stretches, 0.f, group_offset + blocked_width));
+                                    append(kept_clear, band_along_outline(outline, is_hole, stretches, 0.f, no_brim_offset));
+                                };
+                                paint_outline(ex_poly.contour, false);
+                                for (const Polygon &hole : ex_poly_holes_reversed)
+                                    paint_outline(hole, true);
+                                auto replace_tail = [](ExPolygons &areas, size_t begin, const ExPolygons &cut, const ExPolygons &added) {
+                                    ExPolygons tail(std::make_move_iterator(areas.begin() + begin), std::make_move_iterator(areas.end()));
+                                    areas.erase(areas.begin() + begin, areas.end());
+                                    tail = diff_ex(tail, cut);
+                                    append(tail, added);
+                                    append(areas, union_ex(tail));
+                                };
+                                replace_tail(brim_area_object, poly_brim_begin, blocked, enforced);
+                                replace_tail(no_brim_area_object, poly_no_brim_begin, enforced, kept_clear);
+                            }
                         }
                     if (object->config().brim_match_part_filament.value && brim_area_object.size() > group_brim_begin) {
                         // Painted ears are made for the whole object, so keep only those within this group's reach.

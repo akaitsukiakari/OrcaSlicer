@@ -106,6 +106,8 @@ std::vector<wxString> painting(const ModelVolume& volume)
         painted.push_back(_L("seams"));
     if (!volume.fuzzy_skin_facets.empty())
         painted.push_back(_L("fuzzy skin"));
+    if (!volume.brim_facets.empty())
+        painted.push_back(_L("brim"));
     return painted;
 }
 

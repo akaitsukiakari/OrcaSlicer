@@ -851,6 +851,8 @@ json volume_info(const ModelVolume& v, std::size_t index)
         painted["seam"] = {{"enforcers", painted_in(c, EnforcerBlockerType::ENFORCER)}, {"blockers", painted_in(c, EnforcerBlockerType::BLOCKER)}};
     if (const auto c = painted_facets(v.fuzzy_skin_facets, v); !c.empty())
         painted["fuzzy_skin"] = painted_in(c, EnforcerBlockerType::FUZZY_SKIN);
+    if (const auto c = painted_facets(v.brim_facets, v); !c.empty())
+        painted["brim"] = {{"enforcers", painted_in(c, EnforcerBlockerType::ENFORCER)}, {"blockers", painted_in(c, EnforcerBlockerType::BLOCKER)}};
     if (const auto c = painted_facets(v.mmu_segmentation_facets, v); !c.empty()) {
         json mmu = json::object();
         for (std::size_t state = 1; state < c.size(); ++state)
@@ -2662,7 +2664,8 @@ NativeCommand gizmo_command(std::string name, std::string title, std::string des
 
 // The painting gizmos, by object_paint's type.
 const std::vector<std::pair<std::string, EType>> kPaintTypes{
-    {"supports", EType::FdmSupports}, {"seam", EType::Seam}, {"color", EType::MmSegmentation}, {"fuzzy_skin", EType::FuzzySkin}};
+    {"supports", EType::FdmSupports}, {"seam", EType::Seam}, {"color", EType::MmSegmentation}, {"fuzzy_skin", EType::FuzzySkin},
+    {"brim", EType::BrimPaint}};
 
 } // namespace
 
@@ -2911,7 +2914,7 @@ void register_object_tools(CommandCatalog& catalog)
         "modifiers, support blockers and enforcers and precise seams, each with `id`, `type` (`subtype` for a precise seam), `filament` (a "
         "part's own or its object's, a modifier's only when it sets one), `position`, `bbox` and `scaled_volume` (mm3) on "
         "the bed for instance 0, `rotation_deg` and `scale` in the object's frame, `mirrored`, `triangles`, `mesh_volume` "
-        "(the unscaled mesh's mm3), `painted` facets (supports, seam enforcers/blockers, `fuzzy_skin`, mmu per filament, "
+        "(the unscaled mesh's mm3), `painted` facets (supports, seam and brim enforcers/blockers, `fuzzy_skin`, mmu per filament, "
         "texture per layer), and a text part's text and font or an SVG part's file. When it has them: "
         "`layer_config_ranges`, its height range modifiers (`[{min_z, max_z, values}]`, for `object_set_height_ranges` and "
         "`settings_set` target `height_range`), and `layer_height_profile` (`{points, min_height, max_height}`). A bbox is "
@@ -3181,8 +3184,8 @@ void register_object_tools(CommandCatalog& catalog)
     NativeCommand paint = with_target_ids(mutate_tool(
         "object_paint", L("Paint on an object"),
         std::string("Open a painting gizmo on an object's instance, the first unless instance is given: type supports opens "
-                    "Support Painting, seam Seam Painting, color Color Painting (two filaments or more) and `fuzzy_skin` Paint-on "
-                    "fuzzy skin. Painting is left to the gizmo: pick a tool and a brush in its panel and paint with "
+                    "Support Painting, seam Seam Painting, color Color Painting (two filaments or more), `fuzzy_skin` Paint-on "
+                    "fuzzy skin and brim Brim painting. Painting is left to the gizmo: pick a tool and a brush in its panel and paint with "
                     "`mouse_gesture` strokes on the model. With no target, it opens on the selection as it is.") +
             kWorkTheGizmo,
         with_targets(object_schema({{"type", enum_prop(paint_types, "The painting gizmo to open.")}}, {"type"}), kObjects | kInstances, true),

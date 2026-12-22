@@ -146,6 +146,8 @@ static inline void model_volume_list_copy_configs(ModelObject &model_object_dst,
         mv_dst.mmu_segmentation_facets.assign(mv_src.mmu_segmentation_facets);
         assert(mv_dst.fuzzy_skin_facets.id() == mv_src.fuzzy_skin_facets.id());
         mv_dst.fuzzy_skin_facets.assign(mv_src.fuzzy_skin_facets);
+        assert(mv_dst.brim_facets.id() == mv_src.brim_facets.id());
+        mv_dst.brim_facets.assign(mv_src.brim_facets);
         assert(mv_dst.painted_modifier_facets.id() == mv_src.painted_modifier_facets.id());
         mv_dst.painted_modifier_facets.assign(mv_src.painted_modifier_facets);
         mv_dst.painted_modifier_depth = mv_src.painted_modifier_depth;
@@ -1997,7 +1999,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 }
             }
             // The brim is generated after the supports, so this invalidates it too.
-            if (model_part_brim_configs_changed(model_object, model_object_new))
+            if (model_part_brim_configs_changed(model_object, model_object_new) || model_brim_painting_data_changed(model_object, model_object_new))
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object))
                     update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
             // Synchronize (just copy) the remaining data of ModelVolumes (name, config, custom supports data).
