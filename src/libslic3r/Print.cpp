@@ -3613,6 +3613,8 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 return false;
             if (!model_volume1.fuzzy_skin_facets.equals(model_volume2.fuzzy_skin_facets))
                 return false;
+            if (!model_volume1.brim_facets.equals(model_volume2.brim_facets))
+                return false;
             if (!model_volume1.painted_modifier_facets.equals(model_volume2.painted_modifier_facets) ||
                 model_volume1.painted_modifier_depth != model_volume2.painted_modifier_depth)
                 return false;

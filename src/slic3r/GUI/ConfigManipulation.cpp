@@ -1018,7 +1018,9 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // is_belt_tilted test.
     bool have_brim = config->opt_enum<BrimType>("brim_type") != btNoBrim;
     const wxString brim_reason = _L("Select a brim type other than No brim to use this setting.");
-    toggle_field("brim_object_gap", have_brim, -1, brim_reason);
+    // Without a brim type, painted edges can still print a brim of this width and gap on a flat bed.
+    const bool paintable_brim = !have_brim && !is_belt_tilted;
+    toggle_field("brim_object_gap", have_brim || paintable_brim, -1, brim_reason);
     // Both are first-layer-only concepts that the belt path cannot honour.
     const wxString flat_bed_brim_reason = _L("Enable a brim on a printer without a tilted belt to use this setting.");
     toggle_field("brim_use_efc_outline", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
@@ -1027,7 +1029,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
                            config->opt_enum<BrimType>("brim_type") != btPainted;
     // On a tilted belt Auto / Mouse ear / Painted all collapse to outer-only at the
     // configured width, so the width field has to stay live for them too.
-    toggle_field("brim_width", have_brim_width || (have_brim && is_belt_tilted), -1, _L("Select a brim type with an editable width, or enable a brim on a tilted belt printer."));
+    toggle_field("brim_width", have_brim_width || paintable_brim || (have_brim && is_belt_tilted), -1, _L("Select a brim type with an editable width, or enable a brim on a tilted belt printer."));
     toggle_field("brim_flow_ratio", have_brim, -1, brim_reason);
     toggle_field("brim_filament_id", have_brim, -1, brim_reason);
     // Parts and brim enforcers can print a brim when the object has none, so this stays live without one.

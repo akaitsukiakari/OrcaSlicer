@@ -426,7 +426,8 @@ public:
             || this->has_part_brim())
             && ! this->has_raft();
     }
-    // ORCA: a brim enforcer, or a part whose own brim settings ask for a brim (see part_brim_options()).
+    // ORCA: a brim enforcer, edges painted to get a brim, or a part whose own brim settings ask for a brim
+    // (see part_brim_options()).
     bool                         has_part_brim() const;
     // ORCA: the footprint of the brim enforcers on the first layer, in the frame of the layer slices.
     ExPolygons                   brim_enforcers_footprint() const;

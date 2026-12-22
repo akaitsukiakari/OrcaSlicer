@@ -229,6 +229,7 @@ std::optional<Refusal> gizmo_refusal(GLGizmosManager::EType type, const GizmoFac
     case EType::FdmSupports:
     case EType::Seam:
     case EType::FuzzySkin:
+    case EType::BrimPaint:
         if (!facts.fff)
             return needs_fff_printer();
         break;

@@ -493,6 +493,7 @@ public:
         TriangleSplittingData seam;
         TriangleSplittingData mmu;
         TriangleSplittingData fuzzy;
+        TriangleSplittingData brim;
         TriangleSplittingData painted_modifier;
         // The mesh was mirrored without reordering the vertices the paint is recorded against, so it faces inward.
         bool                  inside_out { false };

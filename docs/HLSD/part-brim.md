@@ -1,7 +1,7 @@
-# Brim on parts and brim enforcers
+# Brim on parts, brim enforcers and brim painting
 
-Two ways to put a brim on only some of an object: a part can carry its own brim settings, and a brim
-enforcer volume marks an area of the first layer to fill with brim.
+Three ways to put a brim on only some of an object: a part can carry its own brim settings, a brim enforcer
+volume marks an area of the first layer to fill with brim, and painted edges get a brim or none.
 
 ## Per-part brim settings
 
@@ -44,6 +44,34 @@ touch an object island or another brim keeps a stray enforcer from printing an i
 Adding, removing, moving or retyping an enforcer is handled with the other helper volumes in
 `Print::apply()`: it invalidates `posSupportMaterial` and syncs the volume list without a reslice.
 
+## Brim painting
+
+"Outer only" puts a brim around the outside of every first-layer island, also of one that stands inside
+another island's hole. Painting decides it edge by edge: `ModelVolume::brim_facets` holds enforcers (these
+edges get a brim, whatever the brim type) and blockers (these get none). It works on model parts, through
+`GLGizmoBrimPaint`, a facet painter like the support and seam ones. Mouse ears (`brim_points`) are separate.
+
+The brim is a property of the first-layer outline, not of facets, so `outer_inner_brim_area()` maps the paint
+onto the outline, per group of touching parts:
+
+- `painted_first_layer_footprint()` cuts the painted facets to the height of the first layer and projects
+  them onto the bed, walls as lines and bottom faces as areas, grown by a tolerance that covers the elephant
+  foot and XY compensations. Paint that ends above the first layer has no effect.
+- `outline_stretches()` keeps the stretches of each contour and hole inside that footprint. A painted bottom
+  face touches all of its edges, so it sets them all.
+- `band_along_outline()` turns the stretches into the band of brim beside them. Bands are cut from, or added
+  to, the brim of that island only, so blocking an edge leaves the brim of a neighboring island alone except
+  for one brim line kept clear along the blocked edge.
+
+A painted wall takes the convex corners at its ends with it: the tolerance carries the paint just around them.
+Blockers win over enforcers. An enforced edge takes the object's or part's brim width and gap, and the
+configured width where an automatic brim works out to none. That is why both settings stay editable with
+"No brim".
+
+An enforcer makes `PrintObject::has_brim()` true, like a brim enforcer volume. A change of paint invalidates
+`posSupportMaterial` (`model_brim_painting_data_changed()`), which regenerates the brim without a reslice.
+Belt printers ignore the paint.
+
 ## Brim in each part's filament
 
 `brim_match_part_filament` (an object setting, off by default) prints each part's brim in that part's outer
@@ -75,3 +103,6 @@ A brim enforcer is stored with `subtype="modifier_part"`, a `brim_enforcer` meta
 settings. A slicer that does not know the key drops it as an unknown setting and loads an inert modifier;
 without settings that modifier changes nothing. Per-part brim keys are ordinary volume settings, which a
 slicer without this feature loads and ignores.
+
+Brim painting is the triangle attribute `paint_brim` (`slic3rpe:brim` in the PrusaSlicer format), which other
+slicers ignore.

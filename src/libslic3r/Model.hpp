@@ -482,6 +482,8 @@ public:
     bool                    is_mm_painted() const;
     // Checks if any of object volume is painted using the fuzzy skin painting gizmo.
     bool                    is_fuzzy_skin_painted() const;
+    // Checks if any of object volume is painted using the brim painting gizmo.
+    bool                    is_brim_painted() const;
     // Whether a part has settings or painting of its own; a part that only repeats the object's filament has none.
     bool                    has_individual_part_settings() const;
     // Whether the object list shows a single-object import without its parts. Never true while
@@ -949,6 +951,9 @@ public:
     // List of mesh facets painted for fuzzy skin.
     FacetsAnnotation    fuzzy_skin_facets;
 
+    // List of mesh facets whose first layer edges get a brim (ENFORCER) or none (BLOCKER).
+    FacetsAnnotation    brim_facets;
+
     // Shape of a painted modifier: facets of the shared host mesh it covers.
     FacetsAnnotation    painted_modifier_facets;
     // How far a painted modifier reaches into its host part, in mm. 0 means the whole cross-section nearest the paint.
@@ -1191,6 +1196,7 @@ public:
         this->seam_facets.set_new_unique_id();
         this->mmu_segmentation_facets.set_new_unique_id();
         this->fuzzy_skin_facets.set_new_unique_id();
+        this->brim_facets.set_new_unique_id();
         this->painted_modifier_facets.set_new_unique_id();
         for (int i = 0; i < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++i)
             this->texture_displacement_facet(i).set_new_unique_id();
@@ -1207,9 +1213,10 @@ public:
     // Whether multi-material painting covers every facet.
     bool is_mm_painted_everywhere() const;
     bool is_fuzzy_skin_painted() const { return !this->fuzzy_skin_facets.empty(); }
+    bool is_brim_painted() const { return !this->brim_facets.empty(); }
     bool is_texture_displacement_painted() const { return !this->texture_displacement_facets_all_empty(); }
     bool is_any_painted() const {
-        return is_fdm_support_painted() || is_seam_painted() || is_mm_painted() || is_fuzzy_skin_painted() || is_texture_displacement_painted() ||
+        return is_fdm_support_painted() || is_seam_painted() || is_mm_painted() || is_fuzzy_skin_painted() || is_brim_painted() || is_texture_displacement_painted() ||
                !this->painted_modifier_facets.empty();
     }
     
@@ -1310,7 +1317,7 @@ private:
         name(other.name), import_display_order(other.import_display_order), source(other.source), m_mesh(other.m_mesh), m_convex_hull(other.m_convex_hull),
         config(other.config), m_type(other.m_type), object(object), m_transformation(other.m_transformation),
         supported_facets(other.supported_facets), seam_facets(other.seam_facets), mmu_segmentation_facets(other.mmu_segmentation_facets),
-        fuzzy_skin_facets(other.fuzzy_skin_facets),
+        fuzzy_skin_facets(other.fuzzy_skin_facets), brim_facets(other.brim_facets),
         painted_modifier_facets(other.painted_modifier_facets), painted_modifier_depth(other.painted_modifier_depth), painted_modifier_host(other.painted_modifier_host),
         texture_displacement_facets_0(other.texture_displacement_facets_0), texture_displacement_facets_1(other.texture_displacement_facets_1),
         texture_displacement_facets_2(other.texture_displacement_facets_2), texture_displacement_facets_3(other.texture_displacement_facets_3),
@@ -1382,7 +1389,7 @@ private:
 	friend class cereal::access;
 	friend class UndoRedo::StackImpl;
 	// Used for deserialization, therefore no IDs are allocated.
-	ModelVolume() : ObjectBase(-1), config(-1), supported_facets(-1), seam_facets(-1), mmu_segmentation_facets(-1), fuzzy_skin_facets(-1), painted_modifier_facets(-1),
+	ModelVolume() : ObjectBase(-1), config(-1), supported_facets(-1), seam_facets(-1), mmu_segmentation_facets(-1), fuzzy_skin_facets(-1), brim_facets(-1), painted_modifier_facets(-1),
 		texture_displacement_facets_0(-1), texture_displacement_facets_1(-1), texture_displacement_facets_2(-1), texture_displacement_facets_3(-1),
 		texture_displacement_facets_4(-1), texture_displacement_facets_5(-1), texture_displacement_facets_6(-1), texture_displacement_facets_7(-1),
 		object(nullptr) {
@@ -1412,6 +1419,9 @@ private:
         mesh_changed |= t != mmu_segmentation_facets.timestamp();
         cereal::load_by_value(ar, fuzzy_skin_facets);
         mesh_changed |= t != fuzzy_skin_facets.timestamp();
+        t = brim_facets.timestamp();
+        cereal::load_by_value(ar, brim_facets);
+        mesh_changed |= t != brim_facets.timestamp();
         t = painted_modifier_facets.timestamp();
         cereal::load_by_value(ar, painted_modifier_facets);
         mesh_changed |= t != painted_modifier_facets.timestamp();
@@ -1444,6 +1454,7 @@ private:
         cereal::save_by_value(ar, seam_facets);
         cereal::save_by_value(ar, mmu_segmentation_facets);
         cereal::save_by_value(ar, fuzzy_skin_facets);
+        cereal::save_by_value(ar, brim_facets);
         cereal::save_by_value(ar, painted_modifier_facets);
         ar(painted_modifier_depth, painted_modifier_host);
         for (int i = 0; i < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++i)
@@ -2015,6 +2026,9 @@ extern bool model_mmu_segmentation_data_changed(const ModelObject& mo, const Mod
 // Test whether the now ModelObject has newer fuzzy skin data than the old one.
 // The function assumes that volumes list is synchronized.
 extern bool model_fuzzy_skin_data_changed(const ModelObject &mo, const ModelObject &mo_new);
+// Test whether the brim painting of the parts differs.
+// The function assumes that volumes list is synchronized.
+extern bool model_brim_painting_data_changed(const ModelObject &mo, const ModelObject &mo_new);
 // Test whether the paint or the depth of painted modifiers differ.
 extern bool model_painted_modifier_data_changed(const ModelObject &mo, const ModelObject &mo_new);
 
