@@ -617,6 +617,8 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
             int    count, c, w, h, pw, ph;
             // Whether each of its rows holds items of one set of filaments only.
             bool   one_colour_rows = true;
+            // Filled column by column, which then makes each column one colour instead.
+            bool   by_column = false;
             bool   complete() const { return count % c == 0; }
             // Complete rows first, then rows of one colour.
             int    untidy() const { return (complete() ? 0 : 2) + (one_colour_rows ? 0 : 1); }
@@ -625,6 +627,8 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
         {
             size_t item, k;
             int    x, y;
+            // The row and the column of the row its block is in.
+            int    row = 0, col = 0;
         };
         struct Trial
         {
@@ -655,9 +659,17 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                         out.push_back({k, n, c, c * pw, r * ph, pw, ph});
                 }
             }
-            for (Layout &l : out)
-                for (int j = 1; j < n && l.one_colour_rows; ++j)
-                    l.one_colour_rows = j % l.c == 0 || items[g.items[j]].extrude_ids == items[g.items[j - 1]].extrude_ids;
+            for (Layout &l : out) {
+                const auto one_colour = [&](int run) {
+                    for (int j = 1; j < n; ++j)
+                        if (j % run != 0 && items[g.items[j]].extrude_ids != items[g.items[j - 1]].extrude_ids)
+                            return false;
+                    return true;
+                };
+                l.one_colour_rows = one_colour(l.c);
+                if (!l.one_colour_rows && l.complete() && one_colour(n / l.c))
+                    l.one_colour_rows = l.by_column = true;
+            }
             return out;
         };
 
@@ -667,6 +679,16 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
             std::stable_sort(g.items.begin(), g.items.end(), [&](size_t a, size_t b) { return items[a].extrude_ids < items[b].extrude_ids; });
             queue.push_back(std::move(g));
         }
+        // The deepest first, taking a group's block as square, so a row's blocks are about as deep
+        // as one another.
+        const auto depth = [&](const Group &g) {
+            const auto [pw, ph] = pitch(g, 0);
+            return g.items.size() == 1 ? double(ph) : std::sqrt(double(g.items.size()) * pw * ph);
+        };
+        std::stable_sort(queue.begin(), queue.end(), [&](const Group &a, const Group &b) {
+            const ArrangePolygon &ia = items[a.items.front()], &ib = items[b.items.front()];
+            return std::make_tuple(-ia.priority, -ia.bed_temp, -depth(a)) < std::make_tuple(-ib.priority, -ib.bed_temp, -depth(b));
+        });
 
         for (int bed_idx = 0; bed_idx < MAX_NUM_PLATES && !queue.empty(); ++bed_idx) {
             if (params.stopcondition && params.stopcondition())
@@ -685,8 +707,9 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                 Bed                state = bed;
                 int                x0 = cols, y0 = rows, x1 = 0, y1 = 0;
                 std::vector<Group> remaining = queue;
-                for (int y = 0; y < rows && !remaining.empty();) {
-                    int row_h = 0, first_h = 0, x = 0, col_w = 0, col_top = 0;
+                int row_idx = 0;
+                for (int y = 0; y < rows && !remaining.empty(); ++row_idx) {
+                    int row_h = 0, first_h = 0, x = 0, col_w = 0, col_top = 0, col_idx = -1;
                     for (size_t gi = 0; gi < remaining.size();) {
                         Group                &g     = remaining[gi];
                         const ArrangePolygon &first = items[g.items.front()];
@@ -707,7 +730,9 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                             slots.clear();
                             for (int j = 0; j < l.count; ++j) {
                                 const Raster &r  = shapes[g.items[j]].rasters[l.k];
-                                const int     bx = (j % l.c) * l.pw + (l.pw - r.w) / 2, by = (j / l.c) * l.ph + (l.ph - r.h) / 2;
+                                const int     per_col = l.count / l.c;
+                                const int     col = l.by_column ? j / per_col : j % l.c, row = l.by_column ? j % per_col : j / l.c;
+                                const int     bx = col * l.pw + (l.pw - r.w) / 2, by = row * l.ph + (l.ph - r.h) / 2;
                                 slots.push_back({g.items[j], l.k, bx, by});
                                 add_raster(block, r, bx, by);
                             }
@@ -773,6 +798,7 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                                 x       = px;
                                 col_w   = chosen.w;
                                 col_top = chosen.h;
+                                ++col_idx;
                                 row_h = first_h = chosen.h;
                             }
                         } else {
@@ -807,6 +833,7 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                                     x       = px;
                                     col_w   = chosen.w;
                                     col_top = chosen.h;
+                                    ++col_idx;
                                     row_h   = std::max(row_h, chosen.h);
                                 }
                             }
@@ -819,7 +846,7 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                         t.untidy += (long long)(chosen.untidy()) * chosen.count;
                         for (const Placement &slot : slots) {
                             add_materials(state, items[slot.item]);
-                            t.placed.push_back({slot.item, slot.k, px + slot.x, py + slot.y});
+                            t.placed.push_back({slot.item, slot.k, px + slot.x, py + slot.y, row_idx, col_idx});
                         }
                         x0 = std::min(x0, px);
                         y0 = std::min(y0, py);
@@ -861,6 +888,40 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
                 if (!bed.has_objects)
                     break;
                 continue;
+            }
+            // Spread each row's columns to the group's right edge when that takes little, so the
+            // rows end together. Rows do not overlap in Y, so only the bed can be in the way.
+            {
+                int right = 0, n_rows = 0;
+                for (const Placement &pl : best->placed) {
+                    right  = std::max(right, pl.x + shapes[pl.item].rasters[pl.k].w);
+                    n_rows = std::max(n_rows, pl.row + 1);
+                }
+                const int max_gap = int(std::lround(scaled(8.) / cell));
+                for (int row = 0; row < n_rows; ++row) {
+                    int row_right = 0, n_cols = 0;
+                    for (const Placement &pl : best->placed)
+                        if (pl.row == row) {
+                            row_right = std::max(row_right, pl.x + shapes[pl.item].rasters[pl.k].w);
+                            n_cols    = std::max(n_cols, pl.col + 1);
+                        }
+                    const int extra = right - row_right;
+                    if (n_cols < 2 || extra <= 0 || extra > max_gap * (n_cols - 1))
+                        continue;
+                    const auto shift = [&](const Placement &pl) { return int(std::lround(double(extra) * pl.col / (n_cols - 1))); };
+                    const bool free  = std::all_of(best->placed.begin(), best->placed.end(), [&](const Placement &pl) {
+                        if (pl.row != row)
+                            return true;
+                        const Raster &r = shapes[pl.item].rasters[pl.k];
+                        return bed.cells.fits(r, pl.x + shift(pl), pl.y) && std::none_of(bed.conditional.begin(), bed.conditional.end(), [&](const Obstacle &o) {
+                            return bed_exclusion_applies(items[pl.item], *o.ap) && rasters_overlap(r, pl.x + shift(pl), pl.y, o.raster, o.raster.ox, o.raster.oy);
+                        });
+                    });
+                    if (free)
+                        for (Placement &pl : best->placed)
+                            if (pl.row == row)
+                                pl.x += shift(pl);
+                }
             }
             for (const Placement &pl : best->placed) {
                 ArrangePolygon &ap     = items[pl.item];
