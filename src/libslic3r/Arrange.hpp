@@ -161,6 +161,9 @@ struct ArrangeParams {
     /// For the grid arranger: items of about the same footprint and materials go in one block of
     /// rows and columns.
     bool group_similar = false;
+    /// For the grid arranger: lay the items out as blocks in rows (see GridArrange.hpp) instead of
+    /// finding each a spot by the others. Items then never go inside holes.
+    bool row_layout = false;
 
     //BBS: add specific arrange params
     bool  allow_multi_materials_on_same_plate = true;

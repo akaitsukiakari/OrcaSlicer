@@ -15,6 +15,7 @@
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/libslic3r.h"
 
 using namespace Slic3r;
@@ -358,4 +359,127 @@ TEST_CASE("The grid arranger groups similar items into one block of rows and col
     for (size_t i = 0; i < items.size(); ++i)
         for (size_t j = i + 1; j < items.size(); ++j)
             CHECK_THAT(overlap(items[i], items[j]), WithinAbs(0., no_area));
+}
+
+namespace {
+
+ArrangeParams block_params()
+{
+    ArrangeParams p = grid_params();
+    p.row_layout    = true;
+    p.group_similar = true;
+    return p;
+}
+
+BoundingBox extents_on_bed(const ArrangePolygons &items, int bed_idx)
+{
+    BoundingBox bb;
+    for (const ArrangePolygon &ap : items)
+        if (ap.bed_idx == bed_idx)
+            bb.merge(get_extents(placed(ap)));
+    return bb;
+}
+
+} // namespace
+
+TEST_CASE("The block layout keeps items on the bed and apart", "[GridArrange]")
+{
+    ArrangePolygons items;
+    for (int i = 0; i < 12; ++i) {
+        items.push_back(item(rectangle(20. + 7. * (i % 4), 15. + 9. * (i % 3))));
+        items.back().inflation = scaled(1.);
+    }
+    arrange(items, {}, bed(200, 200), block_params());
+
+    const BoundingBox bedbb(bed(200, 200));
+    for (size_t i = 0; i < items.size(); ++i) {
+        REQUIRE(items[i].bed_idx == 0);
+        CHECK(bedbb.contains(get_extents(placed(items[i]))));
+        for (size_t j = i + 1; j < items.size(); ++j)
+            CHECK(overlap(items[i], items[j]) < no_area);
+    }
+}
+
+TEST_CASE("The block layout puts same-shape items of several filaments in one block, a filament to each line", "[GridArrange]")
+{
+    // Three filaments, four 20 mm squares of each, 2 mm apart: one block of twelve.
+    ArrangePolygons items;
+    for (int extruder = 1; extruder <= 3; ++extruder)
+        for (int i = 0; i < 4; ++i) {
+            items.push_back(item(rectangle(20, 20)));
+            items.back().extrude_ids = {extruder};
+            items.back().inflation   = scaled(1.);
+        }
+    arrange(items, {}, bed(200, 200), block_params());
+
+    // Twelve 22 mm pitches, and a cell or so of slack on each.
+    const BoundingBox bb = extents_on_bed(items, 0);
+    CHECK(unscale<double>(bb.size().x()) * unscale<double>(bb.size().y()) < 12 * 23. * 23.);
+    for (int extruder = 1; extruder <= 3; ++extruder) {
+        std::set<int> xs, ys;
+        for (const ArrangePolygon &ap : items)
+            if (ap.extrude_ids.front() == extruder) {
+                REQUIRE(ap.bed_idx == 0);
+                xs.insert(int(std::lround(unscale<double>(ap.translation.x()))));
+                ys.insert(int(std::lround(unscale<double>(ap.translation.y()))));
+            }
+        // The filament's four squares share a row or a column.
+        CHECK(std::min(xs.size(), ys.size()) == 1);
+    }
+}
+
+TEST_CASE("The block layout packs unlike items into a group shaped like the bed, not a strip", "[GridArrange]")
+{
+    ArrangePolygons items;
+    for (int i = 0; i < 20; ++i) {
+        items.push_back(item(rectangle(14. + (i * 37) % 45, 12. + (i * 23) % 41)));
+        items.back().inflation = scaled(1.);
+    }
+    arrange(items, {}, bed(270, 270), block_params());
+
+    for (const ArrangePolygon &ap : items)
+        REQUIRE(ap.bed_idx == 0);
+    const BoundingBox bb   = extents_on_bed(items, 0);
+    const double      w    = unscale<double>(bb.size().x()), h = unscale<double>(bb.size().y());
+    CHECK(std::max(w, h) / std::min(w, h) < 1.4);
+}
+
+TEST_CASE("The block layout keeps items clear of fixed items and fills the next bed with what is left", "[GridArrange]")
+{
+    ArrangePolygon tower = item(rectangle(35, 35));
+    tower.is_virt_object = true;
+    tower.translation    = Vec2crd(scaled(230.), scaled(230.));
+    tower.bed_idx        = 0;
+
+    ArrangePolygons items;
+    for (int i = 0; i < 30; ++i) {
+        items.push_back(item(rectangle(60, 45)));
+        items.back().inflation = scaled(1.);
+    }
+    arrange(items, {tower}, bed(270, 270), block_params());
+
+    int on_first = 0, on_second = 0;
+    for (const ArrangePolygon &ap : items) {
+        on_first += ap.bed_idx == 0;
+        on_second += ap.bed_idx == 1;
+        if (ap.bed_idx == 0)
+            CHECK(overlap(ap, tower) < no_area);
+    }
+    CHECK(on_first >= 16);
+    CHECK(on_first + on_second == 30);
+    CHECK(on_second > 0);
+}
+
+TEST_CASE("The mesh footprint covers a mesh's projection closely", "[GridArrange]")
+{
+    const indexed_triangle_set cube = its_make_cube(30., 20., 10.);
+    Transform3d                trafo = Transform3d::Identity();
+    trafo.translate(Vec3d(5., 7., 0.));
+    const ExPolygons footprint = mesh_footprint({{&cube, trafo}});
+
+    Polygon projection = rectangle(30, 20);
+    projection.translate(scaled<coord_t>(5.), scaled<coord_t>(7.));
+    CHECK(area(diff_ex(Polygons{projection}, to_polygons(footprint))) < no_area);
+    // At most about three 0.1 mm cells past the 100 mm of outline.
+    CHECK(area(footprint) < std::abs(projection.area()) + scaled<double>(100.) * scaled<double>(0.35));
 }
