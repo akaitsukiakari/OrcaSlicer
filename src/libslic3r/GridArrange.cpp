@@ -444,7 +444,8 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
     const auto similar = [&](size_t a, size_t b) -> std::optional<size_t> {
         const ArrangePolygon &ia = items[a], &ib = items[b];
         if (ia.priority != ib.priority || ia.bed_temp != ib.bed_temp || ia.filament_temp_type != ib.filament_temp_type ||
-            ia.extrude_ids != ib.extrude_ids || shapes[a].rotations.size() != shapes[b].rotations.size())
+            (ia.extrude_ids != ib.extrude_ids && !(params.row_layout && params.allow_multi_materials_on_same_plate)) ||
+            shapes[a].rotations.size() != shapes[b].rotations.size())
             return std::nullopt;
         const Raster &ra = shapes[a].rasters.front();
         if (ra.empty())
@@ -600,6 +601,288 @@ void grid_arrange(ArrangePolygons &items, const ArrangePolygons &fixed, const Po
     };
 
     int packed = 0;
+    if (params.row_layout) {
+        // Blocks in rows. Each unit's items form a block of rows and columns, and the blocks go
+        // into rows from the bed's corner: a row is as deep as its first block, and a later
+        // block takes the shape that best fills what the row has left, beside the last block or
+        // on top of it. Several row lengths are tried on each bed, and the one that places the
+        // most items in the smallest bed-shaped box wins.
+        struct Group
+        {
+            std::vector<size_t> items;
+        };
+        struct Layout
+        {
+            size_t k;
+            int    count, c, w, h, pw, ph;
+            // Whether each of its rows holds items of one set of filaments only.
+            bool   one_colour_rows = true;
+            bool   complete() const { return count % c == 0; }
+            // Complete rows first, then rows of one colour.
+            int    untidy() const { return (complete() ? 0 : 2) + (one_colour_rows ? 0 : 1); }
+        };
+        struct Placement
+        {
+            size_t item, k;
+            int    x, y;
+        };
+        struct Trial
+        {
+            std::vector<Placement> placed;
+            std::vector<Group>     left;
+            size_t                 unplaced = 0;
+            long long              side = 0, area = 0, untidy = 0;
+        };
+        const auto pitch = [&](const Group &g, size_t k) {
+            int pw = 0, ph = 0;
+            for (size_t i : g.items) {
+                pw = std::max(pw, shapes[i].rasters[k].w);
+                ph = std::max(ph, shapes[i].rasters[k].h);
+            }
+            return std::make_pair(pw, ph);
+        };
+        // The shapes a group's block may take within max_w by max_h, with all of its items.
+        const auto layouts = [&](const Group &g, int max_w, int max_h) {
+            std::vector<Layout> out;
+            const int           n = int(g.items.size());
+            for (size_t k = 0; k < shapes[g.items.front()].rasters.size(); ++k) {
+                const auto [pw, ph] = pitch(g, k);
+                if (pw == 0 || ph == 0)
+                    continue;
+                for (int c = 1; c <= std::min(n, max_w / pw); ++c) {
+                    const int r = (n + c - 1) / c;
+                    if (r * ph <= max_h)
+                        out.push_back({k, n, c, c * pw, r * ph, pw, ph});
+                }
+            }
+            for (Layout &l : out)
+                for (int j = 1; j < n && l.one_colour_rows; ++j)
+                    l.one_colour_rows = j % l.c == 0 || items[g.items[j]].extrude_ids == items[g.items[j - 1]].extrude_ids;
+            return out;
+        };
+
+        std::vector<Group> queue;
+        for (const Unit &unit : units) {
+            Group g{unit.items};
+            std::stable_sort(g.items.begin(), g.items.end(), [&](size_t a, size_t b) { return items[a].extrude_ids < items[b].extrude_ids; });
+            queue.push_back(std::move(g));
+        }
+
+        for (int bed_idx = 0; bed_idx < MAX_NUM_PLATES && !queue.empty(); ++bed_idx) {
+            if (params.stopcondition && params.stopcondition())
+                break;
+            Bed &bed = bed_at(bed_idx);
+            int  min_w = 1;
+            for (const Group &g : queue) {
+                int w = cols;
+                for (size_t k = 0; k < shapes[g.items.front()].rasters.size(); ++k)
+                    if (const int pw = pitch(g, k).first; pw > 0)
+                        w = std::min(w, pw);
+                min_w = std::max(min_w, w);
+            }
+            const auto pack = [&](int width, int variant) {
+                Trial              t;
+                Bed                state = bed;
+                int                x0 = cols, y0 = rows, x1 = 0, y1 = 0;
+                std::vector<Group> remaining = queue;
+                for (int y = 0; y < rows && !remaining.empty();) {
+                    int row_h = 0, first_h = 0, x = 0, col_w = 0, col_top = 0;
+                    for (size_t gi = 0; gi < remaining.size();) {
+                        Group                &g     = remaining[gi];
+                        const ArrangePolygon &first = items[g.items.front()];
+                        if (!materials_fit(state, first, params)) {
+                            ++gi;
+                            continue;
+                        }
+                        const std::optional<coord_t>             rod_inflation = rod_bound(g.items);
+                        const std::optional<std::pair<int, int>> rod           = rod_inflation ? rod_rows(state, *rod_inflation) : std::nullopt;
+                        // The block of a layout, and whether it may lie at a spot.
+                        Raster            block;
+                        std::vector<Placement> slots;
+                        const auto build = [&](const Layout &l) {
+                            block   = Raster();
+                            block.w = l.w;
+                            block.h = l.h;
+                            block.rows.resize(block.h);
+                            slots.clear();
+                            for (int j = 0; j < l.count; ++j) {
+                                const Raster &r  = shapes[g.items[j]].rasters[l.k];
+                                const int     bx = (j % l.c) * l.pw + (l.pw - r.w) / 2, by = (j / l.c) * l.ph + (l.ph - r.h) / 2;
+                                slots.push_back({g.items[j], l.k, bx, by});
+                                add_raster(block, r, bx, by);
+                            }
+                            normalize(block);
+                        };
+                        const auto ok = [&](int cx, int cy, int *next) {
+                            if (!state.cells.fits(block, cx, cy, next))
+                                return false;
+                            if (rod && in_rows(block, cy, *rod))
+                                return false;
+                            return std::none_of(state.conditional.begin(), state.conditional.end(), [&](const Obstacle &o) {
+                                return bed_exclusion_applies(first, *o.ap) && rasters_overlap(block, cx, cy, o.raster, o.raster.ox, o.raster.oy);
+                            });
+                        };
+                        // The first spot at or after from_x on the row where the block fits within the limit.
+                        const auto scan = [&](int from_x, int cy, int limit) {
+                            for (int cx = from_x; cx + block.w <= std::min(cols, limit);) {
+                                int next = cx + 1;
+                                if (ok(cx, cy, &next))
+                                    return cx;
+                                cx = std::max(next, cx + 1);
+                            }
+                            return -1;
+                        };
+
+                        int    px = -1, py = y;
+                        Layout chosen{};
+                        if (row_h == 0) {
+                            const int           n    = int(g.items.size());
+                            std::vector<Layout> ls   = layouts(g, std::max(width, 1), rows - y);
+                            int                 cmax = 0;
+                            for (const Layout &l : ls)
+                                cmax = std::max(cmax, l.c);
+                            const auto key = [&](const Layout &l) {
+                                if (variant == 0)
+                                    // As long as the row, in complete rows when that is not much shorter.
+                                    return std::make_tuple(l.c * 5 >= cmax * 3 ? l.untidy() : 3, -l.w, l.h);
+                                // About as wide as deep.
+                                return std::make_tuple(0, std::abs(l.w - l.h) + l.untidy() * l.pw, l.h);
+                            };
+                            std::stable_sort(ls.begin(), ls.end(), [&](const Layout &a, const Layout &b) { return key(a) < key(b); });
+                            if (ls.size() > 3)
+                                ls.resize(3);
+                            // No shape holds them all: as many as the row length and the bed's depth take.
+                            for (size_t k = 0; k < shapes[g.items.front()].rasters.size(); ++k) {
+                                const auto [pw, ph] = pitch(g, k);
+                                if (pw == 0 || ph == 0 || pw > cols)
+                                    continue;
+                                const int c = std::clamp(width / pw, 1, n), r = std::min((rows - y) / ph, (n + c - 1) / c);
+                                if (r >= 1 && std::min(n, c * r) < n)
+                                    ls.push_back({k, std::min(n, c * r), c, c * pw, r * ph, pw, ph});
+                                else if (r >= 1 && ls.empty())
+                                    ls.push_back({k, n, c, c * pw, r * ph, pw, ph});
+                            }
+                            for (const Layout &l : ls) {
+                                build(l);
+                                if (px = scan(0, y, std::max(width, l.w)); px >= 0) {
+                                    chosen = l;
+                                    break;
+                                }
+                            }
+                            if (px >= 0) {
+                                x       = px;
+                                col_w   = chosen.w;
+                                col_top = chosen.h;
+                                row_h = first_h = chosen.h;
+                            }
+                        } else {
+                            // On top of the last block, as wide as it allows.
+                            std::vector<Layout> ls = layouts(g, col_w, row_h - col_top);
+                            std::stable_sort(ls.begin(), ls.end(), [](const Layout &a, const Layout &b) {
+                                return std::make_tuple(a.untidy(), -a.w) < std::make_tuple(b.untidy(), -b.w);
+                            });
+                            for (size_t li = 0; li < std::min<size_t>(ls.size(), 2) && px < 0; ++li) {
+                                build(ls[li]);
+                                int next;
+                                if (ok(x, y + col_top, &next)) {
+                                    px     = x;
+                                    py     = y + col_top;
+                                    chosen = ls[li];
+                                }
+                            }
+                            if (px >= 0)
+                                col_top += chosen.h;
+                            else {
+                                // Beside it, as deep as the row allows.
+                                ls = layouts(g, width - (x + col_w), first_h * 5 / 4);
+                                std::stable_sort(ls.begin(), ls.end(), [](const Layout &a, const Layout &b) {
+                                    return std::make_tuple(a.untidy(), -a.h, a.w) < std::make_tuple(b.untidy(), -b.h, b.w);
+                                });
+                                for (size_t li = 0; li < std::min<size_t>(ls.size(), 2) && px < 0; ++li) {
+                                    build(ls[li]);
+                                    if (px = scan(x + col_w, y, width); px >= 0)
+                                        chosen = ls[li];
+                                }
+                                if (px >= 0) {
+                                    x       = px;
+                                    col_w   = chosen.w;
+                                    col_top = chosen.h;
+                                    row_h   = std::max(row_h, chosen.h);
+                                }
+                            }
+                        }
+                        if (px < 0) {
+                            ++gi;
+                            continue;
+                        }
+                        state.cells.take(block, px, py);
+                        t.untidy += (long long)(chosen.untidy()) * chosen.count;
+                        for (const Placement &slot : slots) {
+                            add_materials(state, items[slot.item]);
+                            t.placed.push_back({slot.item, slot.k, px + slot.x, py + slot.y});
+                        }
+                        x0 = std::min(x0, px);
+                        y0 = std::min(y0, py);
+                        x1 = std::max(x1, px + block.w);
+                        y1 = std::max(y1, py + block.h);
+                        g.items.erase(g.items.begin(), g.items.begin() + chosen.count);
+                        if (g.items.empty())
+                            remaining.erase(remaining.begin() + gi);
+                        else
+                            ++gi;
+                    }
+                    y += row_h > 0 ? row_h : 1;
+                }
+                for (const Group &g : remaining)
+                    t.unplaced += g.items.size();
+                t.left = std::move(remaining);
+                if (!t.placed.empty()) {
+                    // A block with a part row or mixed colours in a row costs up to a third of the box's side.
+                    t.side = std::max((long long)(x1 - x0) * rows, (long long)(y1 - y0) * cols);
+                    t.side += t.side * 12 * t.untidy / (100 * (long long)(t.placed.size()));
+                    t.area = (long long)(x1 - x0) * (y1 - y0);
+                }
+                return t;
+            };
+            std::optional<Trial> best;
+            constexpr int        widths = 24;
+            for (int k = widths; k >= 1; --k) {
+                const int width = min_w + int(std::lround(double(cols - min_w) * k / widths));
+                for (int variant = 0; variant < 2; ++variant) {
+                    Trial t = pack(width, variant);
+                    if (!best || std::make_tuple(t.unplaced, t.side, t.area) < std::make_tuple(best->unplaced, best->side, best->area))
+                        best = std::move(t);
+                }
+                if (min_w >= cols)
+                    break;
+            }
+            if (!best || best->placed.empty()) {
+                // Nothing more fits a bed that has no objects yet, so none will fit the next either.
+                if (!bed.has_objects)
+                    break;
+                continue;
+            }
+            for (const Placement &pl : best->placed) {
+                ArrangePolygon &ap     = items[pl.item];
+                const Raster   &raster = shapes[pl.item].rasters[pl.k];
+                bed.cells.take(raster, pl.x, pl.y);
+                add_materials(bed, ap);
+                bed.placed.push_back({pl.item, raster, pl.x, pl.y});
+                ap.rotation    = shapes[pl.item].rotations[pl.k];
+                ap.translation = Vec2crd(coord_t(std::llround((pl.x - raster.ox) * cell)), coord_t(std::llround((pl.y - raster.oy) * cell)));
+                ap.bed_idx     = bed_idx;
+                ap.itemid      = packed++;
+                if (params.progressind)
+                    params.progressind(unsigned(packed), ap.name);
+                if (params.on_packed)
+                    params.on_packed(ap);
+            }
+            queue = std::move(best->left);
+        }
+        for (const Group &g : queue)
+            for (size_t i : g.items)
+                items[i].bed_idx = UNARRANGED;
+    } else
     for (const Unit &unit : units) {
         if (params.stopcondition && params.stopcondition())
             break;
