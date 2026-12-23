@@ -54,11 +54,14 @@ edges get a brim, whatever the brim type) and blockers (these get none). It work
 The brim is a property of the first-layer outline, not of facets, so `outer_inner_brim_area()` maps the paint
 onto the outline, per group of touching parts:
 
-- `painted_first_layer_footprint()` cuts the painted facets to the height of the first layer and projects
-  them onto the bed, walls as lines and bottom faces as areas, grown by a tolerance that covers the elephant
-  foot and XY compensations. Paint that ends above the first layer has no effect.
-- `outline_stretches()` keeps the stretches of each contour and hole inside that footprint. A painted bottom
-  face touches all of its edges, so it sets them all.
+- `painted_first_layer_facets()` cuts the painted facets to the height of the first layer and projects them onto
+  the bed. Paint that ends above the first layer has no effect.
+- `outline_spans_near_facets()` finds the spans of each contour and hole edge within a tolerance of a projected
+  facet; the tolerance covers the elephant foot and XY compensations. It works on spans along the edges because a
+  brush splits the surface into a great many small facets, and growing and uniting those as polygons can take
+  minutes.
+- `outline_stretches()` joins the spans into stretches. A painted bottom face touches all of its edges, so it
+  sets them all.
 - `band_along_outline()` turns the stretches into the band of brim beside them. Bands are cut from, or added
   to, the brim of that island only, so blocking an edge leaves the brim of a neighboring island alone except
   for one brim line kept clear along the blocked edge.

@@ -44,6 +44,7 @@
 #include "SurfaceCollection.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleSelector.hpp"
+#include "Utils.hpp"
 
 #ifndef NDEBUG
     // #define BRIM_DEBUG_TO_SVG
@@ -691,15 +692,13 @@ static bool paints_brim(const ModelVolume &volume, EnforcerBlockerType type)
         volume.brim_facets.get_data().used_states[static_cast<size_t>(type)];
 }
 
-// ORCA: the outline of the painted facets where they pass through the first layer, seen from above and grown by
-// tolerance, in the frame of the layer slices.
-static Polygons painted_first_layer_footprint(const PrintObject &object, const std::vector<ModelVolume*> &volumes,
-    EnforcerBlockerType type, float tolerance)
+// ORCA: the painted facets where they pass through the first layer, seen from above, in the frame of the layer
+// slices. A wall comes out flat, as points on a line.
+static std::vector<Points> painted_first_layer_facets(const PrintObject &object, const std::vector<ModelVolume*> &volumes, EnforcerBlockerType type)
 {
     const Layer &layer = *object.layers().front();
     const double z_max = layer.slice_z + 0.5 * layer.height;
-    Polygons     areas;
-    Polylines    walls;
+    std::vector<Points> out;
     for (const ModelVolume *volume : volumes) {
         if (! paints_brim(*volume, type))
             continue;
@@ -724,49 +723,147 @@ static Polygons painted_first_layer_footprint(const PrintObject &object, const s
                 }
                 facet = std::move(kept);
             }
-            if (facet.size() < 2)
+            if (facet.empty())
                 continue;
-            Points points;
+            Points &points = out.emplace_back();
             for (const Vec3d &p : facet)
                 points.emplace_back(Point::new_scale(p.x(), p.y()));
-            // A wall projects to a line, which has no area to grow.
-            Line longest(points.front(), points.front());
-            for (size_t i = 0; i < points.size(); ++ i)
-                for (size_t j = i + 1; j < points.size(); ++ j)
-                    if (Line line(points[i], points[j]); line.length() > longest.length())
-                        longest = line;
-            walls.emplace_back(longest.a, longest.b);
-            if (Polygon area(std::move(points)); std::abs(area.area()) > longest.length() * SCALED_EPSILON) {
-                area.make_counter_clockwise();
-                areas.emplace_back(std::move(area));
-            }
         }
     }
-    Polygons footprint = offset(areas, tolerance, jtRound, SCALED_RESOLUTION);
-    append(footprint, offset(walls, tolerance, jtRound, SCALED_RESOLUTION, etOpenRound));
-    return union_(footprint);
+    return out;
 }
 
-// ORCA: the stretches of a closed outline inside area. An outline inside it all around comes back closed.
-static Polylines outline_stretches(const Polygon &outline, const Polygons &area)
+// ORCA: spans of an outline edge, as distances from its start.
+using EdgeSpans = std::vector<std::pair<double, double>>;
+
+// ORCA: the span of the line through an edge that lies within tolerance of a convex facet.
+static std::optional<std::pair<double, double>> span_near_facet(const Vec2d &start, const Vec2d &direction, const Points &facet, double tolerance)
 {
-    Polylines stretches = intersection_pl(Polylines{ outline.split_at_first_point() }, area);
-    // Join the stretches that meet, as they do where the outline was opened. Clipping may have reversed some.
-    for (size_t i = 0; i < stretches.size(); ++ i)
-        for (size_t j = i + 1; j < stretches.size();) {
-            Polyline &stretch = stretches[i];
-            Polyline &next    = stretches[j];
-            if (stretch.first_point() == next.first_point() || stretch.first_point() == next.last_point())
-                stretch.reverse();
-            if (stretch.last_point() == next.last_point())
-                next.reverse();
-            if (stretch.last_point() == next.first_point()) {
-                append(stretch.points, Points(next.points.begin() + 1, next.points.end()));
-                stretches.erase(stretches.begin() + j);
-                j = i + 1;
-            } else
-                ++ j;
+    double     from  = std::numeric_limits<double>::max();
+    double     to    = std::numeric_limits<double>::lowest();
+    const auto reach = [&from, &to](double u) { from = std::min(from, u); to = std::max(to, u); };
+    // The facet grown by tolerance is bounded by circles around its corners and by its edges moved outwards. Find
+    // where these cross the line, in coordinates along it (x) and off it (y).
+    const auto on_line = [&start, &direction](const Point &p) {
+        const Vec2d v = p.cast<double>() - start;
+        return Vec2d(v.dot(direction), cross2(direction, v));
+    };
+    Vec2d prev = on_line(facet.back());
+    for (const Point &point : facet) {
+        const Vec2d p = on_line(point);
+        if (std::abs(p.y()) <= tolerance) {
+            const double half = std::sqrt(tolerance * tolerance - p.y() * p.y());
+            reach(p.x() - half);
+            reach(p.x() + half);
         }
+        if (const Vec2d edge = p - prev; std::abs(edge.y()) > 0.)
+            for (const double side : { -tolerance, tolerance }) {
+                const Vec2d  moved = prev + Vec2d(- edge.y(), edge.x()) * (side / edge.norm());
+                const double t     = - moved.y() / edge.y();
+                if (t >= 0. && t <= 1.)
+                    reach(moved.x() + t * edge.x());
+            }
+        prev = p;
+    }
+    return from <= to ? std::make_optional(std::make_pair(from, to)) : std::nullopt;
+}
+
+// ORCA: for each edge of an outline, the spans within tolerance of any of the facets, sorted and merged. A brush
+// leaves a great many small facets, too many to grow and unite as polygons.
+static std::vector<EdgeSpans> outline_spans_near_facets(const Polygon &outline, const std::vector<Points> &facets, float tolerance)
+{
+    std::vector<EdgeSpans> spans(outline.size());
+    if (facets.empty() || outline.size() < 3)
+        return spans;
+    EdgeGrid::Grid grid;
+    grid.create({ &outline }, scaled<coord_t>(1.));
+    const Point       margin(coord_t(tolerance) + 1, coord_t(tolerance) + 1);
+    const BoundingBox outline_box = get_extents(outline).inflated(margin.x());
+    for (const Points &facet : facets) {
+        const BoundingBox box = BoundingBox(facet).inflated(margin.x());
+        if (! box.overlap(outline_box))
+            continue;
+        auto visitor = [&](coord_t row, coord_t col) {
+            const auto cell = grid.cell_data_range(row, col);
+            for (auto it = cell.first; it != cell.second; ++ it) {
+                const Vec2d  start  = outline[it->second].cast<double>();
+                const Vec2d  vector = outline[next_idx_modulo(it->second, outline.points)].cast<double>() - start;
+                const double length = vector.norm();
+                if (length <= 0.)
+                    continue;
+                if (const auto span = span_near_facet(start, vector / length, facet, tolerance); span && span->first < length && span->second > 0.)
+                    spans[it->second].emplace_back(std::max(span->first, 0.), std::min(span->second, length));
+            }
+            return true;
+        };
+        grid.visit_cells_intersecting_box(box, visitor);
+    }
+    for (EdgeSpans &edge : spans) {
+        std::sort(edge.begin(), edge.end());
+        size_t merged = 0;
+        for (size_t i = 1; i < edge.size(); ++ i)
+            if (edge[i].first <= edge[merged].second + SCALED_EPSILON)
+                edge[merged].second = std::max(edge[merged].second, edge[i].second);
+            else
+                edge[++ merged] = edge[i];
+        if (! edge.empty())
+            edge.resize(merged + 1);
+    }
+    return spans;
+}
+
+static EdgeSpans subtract_spans(const EdgeSpans &spans, const EdgeSpans &cut)
+{
+    EdgeSpans out;
+    for (auto [from, to] : spans) {
+        for (const auto &[cut_from, cut_to] : cut) {
+            if (cut_to <= from || cut_from >= to)
+                continue;
+            if (cut_from > from)
+                out.emplace_back(from, cut_from);
+            from = cut_to;
+        }
+        if (from < to)
+            out.emplace_back(from, to);
+    }
+    return out;
+}
+
+// ORCA: the stretches of an outline its spans make up. An outline covered all around comes back closed.
+static Polylines outline_stretches(const Polygon &outline, const std::vector<EdgeSpans> &spans)
+{
+    Polylines stretches;
+    // Whether the last stretch, and the one the outline starts in, reach over the corner to the next edge.
+    bool      continues       = false;
+    bool      starts_at_first = false;
+    for (size_t i = 0; i < outline.size(); ++ i) {
+        const Point &a      = outline[i];
+        const Point &b      = outline[next_idx_modulo(i, outline.points)];
+        const Vec2d  vector = (b - a).cast<double>();
+        const double length = vector.norm();
+        if (length <= 0.)
+            continue;
+        bool reaches_end = false;
+        for (const auto &[from, to] : spans[i]) {
+            if (to - from < SCALED_EPSILON)
+                continue;
+            const bool at_start = from < SCALED_EPSILON;
+            reaches_end = to > length - SCALED_EPSILON;
+            if (! (at_start && continues)) {
+                stretches.emplace_back();
+                stretches.back().points.emplace_back(at_start ? a : Point(a + (vector * (from / length)).cast<coord_t>()));
+                starts_at_first |= at_start && i == 0;
+            }
+            stretches.back().points.emplace_back(reaches_end ? b : Point(a + (vector * (to / length)).cast<coord_t>()));
+            continues = false;
+        }
+        continues = reaches_end;
+    }
+    // Join the stretch that runs over the start of the outline.
+    if (continues && starts_at_first && stretches.size() > 1) {
+        append(stretches.back().points, Points(stretches.front().points.begin() + 1, stretches.front().points.end()));
+        stretches.erase(stretches.begin());
+    }
     return stretches;
 }
 
@@ -917,10 +1014,8 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                     // ORCA: edges painted to get a brim or none. The outline may sit off the walls by the compensations.
                     const float    paint_tolerance = scaled<float>(0.1 + std::abs(object->config().elefant_foot_compensation.value) +
                         std::max(std::abs(object->config().xy_hole_compensation.value), std::abs(object->config().xy_contour_compensation.value)));
-                    const Polygons paint_blocked   = painted_first_layer_footprint(*object, groupVolumePtrs, EnforcerBlockerType::BLOCKER, paint_tolerance);
-                    Polygons       paint_enforced  = painted_first_layer_footprint(*object, groupVolumePtrs, EnforcerBlockerType::ENFORCER, paint_tolerance);
-                    if (! paint_blocked.empty() && ! paint_enforced.empty())
-                        paint_enforced = diff(paint_enforced, paint_blocked);
+                    const std::vector<Points> paint_blocked  = painted_first_layer_facets(*object, groupVolumePtrs, EnforcerBlockerType::BLOCKER);
+                    const std::vector<Points> paint_enforced = painted_first_layer_facets(*object, groupVolumePtrs, EnforcerBlockerType::ENFORCER);
                     for (const ExPolygon& ex_poly : *volume_group_slices) {
                             const size_t poly_brim_begin    = brim_area_object.size();
                             const size_t poly_no_brim_begin = no_brim_area_object.size();
@@ -997,8 +1092,12 @@ static ExPolygons outer_inner_brim_area(const Print& print,
                                 const float blocked_width  = std::max(brim_width_mod, group_width) + 2 * scaled_flow_width;
                                 ExPolygons  enforced, blocked, kept_clear;
                                 auto paint_outline = [&](const Polygon &outline, bool is_hole) {
-                                    append(enforced, band_along_outline(outline, is_hole, outline_stretches(outline, paint_enforced), group_offset, enforced_width));
-                                    const Polylines stretches = outline_stretches(outline, paint_blocked);
+                                    const std::vector<EdgeSpans> blocked_spans  = outline_spans_near_facets(outline, paint_blocked, paint_tolerance);
+                                    std::vector<EdgeSpans>       enforced_spans = outline_spans_near_facets(outline, paint_enforced, paint_tolerance);
+                                    for (size_t i = 0; i < enforced_spans.size(); ++ i)
+                                        enforced_spans[i] = subtract_spans(enforced_spans[i], blocked_spans[i]);
+                                    append(enforced, band_along_outline(outline, is_hole, outline_stretches(outline, enforced_spans), group_offset, enforced_width));
+                                    const Polylines stretches = outline_stretches(outline, blocked_spans);
                                     append(blocked, band_along_outline(outline, is_hole, stretches, 0.f, group_offset + blocked_width));
                                     append(kept_clear, band_along_outline(outline, is_hole, stretches, 0.f, no_brim_offset));
                                 };
