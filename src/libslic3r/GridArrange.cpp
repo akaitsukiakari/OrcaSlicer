@@ -364,6 +364,87 @@ void add_materials(Bed &bed, const ArrangePolygon &ap)
 
 } // namespace
 
+ExPolygons mesh_footprint(const std::vector<std::pair<const indexed_triangle_set *, Transform3d>> &parts)
+{
+    // The vertices from above, in millimetres.
+    std::vector<std::vector<Vec2d>> vertices;
+    Vec2d                           lo(std::numeric_limits<double>::max(), std::numeric_limits<double>::max()), hi = -lo;
+    for (const auto &[its, trafo] : parts) {
+        std::vector<Vec2d> &out = vertices.emplace_back();
+        out.reserve(its->vertices.size());
+        for (const stl_vertex &v : its->vertices) {
+            const Vec2d p = (trafo * v.cast<double>()).head<2>();
+            lo            = lo.cwiseMin(p);
+            hi            = hi.cwiseMax(p);
+            out.push_back(p);
+        }
+    }
+    if (lo.x() > hi.x())
+        return {};
+
+    constexpr int max_cells = 4000;
+    const double  cell = std::max(0.1, std::max(hi.x() - lo.x(), hi.y() - lo.y()) / max_cells);
+    const int     w = int((hi.x() - lo.x()) / cell) + 1, h = int((hi.y() - lo.y()) / cell) + 1;
+    std::vector<uint8_t> taken(size_t(w) * h, 0);
+    for (size_t part = 0; part < parts.size(); ++part)
+        for (const stl_triangle_vertex_indices &face : parts[part].first->indices) {
+            Vec2d p[3];
+            for (int i = 0; i < 3; ++i)
+                p[i] = (vertices[part][face[i]] - lo) / cell;
+            const double ylo = std::min({p[0].y(), p[1].y(), p[2].y()}), yhi = std::max({p[0].y(), p[1].y(), p[2].y()});
+            for (int r = std::max(0, int(ylo)); r <= std::min(h - 1, int(yhi)); ++r) {
+                // The triangle's reach in X within the row: that of its edges' parts in the row.
+                double xlo = std::numeric_limits<double>::max(), xhi = std::numeric_limits<double>::lowest();
+                for (int i = 0; i < 3; ++i) {
+                    const Vec2d &a = p[i], &b = p[(i + 1) % 3];
+                    const double y0 = std::max(std::min(a.y(), b.y()), double(r)), y1 = std::min(std::max(a.y(), b.y()), double(r + 1));
+                    if (y0 > y1)
+                        continue;
+                    for (double y : {y0, y1}) {
+                        const double x = a.y() == b.y() ? a.x() : a.x() + (b.x() - a.x()) * (y - a.y()) / (b.y() - a.y());
+                        xlo = std::min(xlo, x);
+                        xhi = std::max(xhi, x);
+                    }
+                    if (a.y() == b.y()) {
+                        xlo = std::min(xlo, b.x());
+                        xhi = std::max(xhi, b.x());
+                    }
+                }
+                if (xlo > xhi)
+                    continue;
+                const int c0 = std::clamp(int(xlo), 0, w - 1), c1 = std::clamp(int(xhi), 0, w - 1);
+                std::fill(taken.begin() + size_t(r) * w + c0, taken.begin() + size_t(r) * w + c1 + 1, uint8_t(1));
+            }
+        }
+
+    // The taken cells as rectangles: each run of a row, carried up through the rows that repeat it.
+    Polygons                         rectangles;
+    std::vector<std::pair<int, int>> runs, last;
+    int                              last_row = 0;
+    const auto x_at = [&](int c) { return scaled<coord_t>(lo.x() + c * cell); };
+    const auto y_at = [&](int r) { return scaled<coord_t>(lo.y() + r * cell); };
+    for (int r = 0; r <= h; ++r) {
+        runs.clear();
+        if (r < h)
+            for (int c = 0; c < w; ++c)
+                if (taken[size_t(r) * w + c]) {
+                    const int c0 = c;
+                    while (c + 1 < w && taken[size_t(r) * w + c + 1])
+                        ++c;
+                    runs.emplace_back(c0, c + 1);
+                }
+        if (runs != last) {
+            for (const auto &[c0, c1] : last)
+                rectangles.emplace_back(Points{Point(x_at(c0), y_at(last_row)), Point(x_at(c1), y_at(last_row)), Point(x_at(c1), y_at(r)), Point(x_at(c0), y_at(r))});
+            last     = runs;
+            last_row = r;
+        }
+    }
+    // Grown by the simplification's tolerance first, so the simplified outline still covers the cells.
+    const double tolerance = scaled<double>(cell);
+    return expolygons_simplify(offset_ex(union_ex(rectangles), float(tolerance)), tolerance);
+}
+
 bool grid_arrange_supports(const ArrangeParams &params, const Points &bed)
 {
     return !params.is_seq_print && !params.is_belt && bed.size() >= 3;

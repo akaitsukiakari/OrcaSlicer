@@ -56,7 +56,6 @@
 #include "libslic3r/GCode/WipeTowerEstimate.hpp"
 #include "libslic3r/GridArrange.hpp"
 #include "libslic3r/TriangleMesh.hpp"
-#include "libslic3r/TriangleMeshSlicer.hpp"
 #include <memory>
 #include <mutex>
 
@@ -388,7 +387,7 @@ struct FootprintPart
     Transform3d                         trafo;
 };
 
-// Footprints worked out before, by their parts: projecting a large mesh takes a while.
+// Footprints worked out before, by their parts.
 struct CachedFootprint
 {
     std::vector<std::pair<std::weak_ptr<const TriangleMesh>, Transform3d>> parts;
@@ -416,12 +415,10 @@ ExPolygons footprint_of(const std::vector<FootprintPart> &parts)
             return it->footprint;
     }
 
-    Polygons projection;
+    std::vector<std::pair<const indexed_triangle_set *, Transform3d>> meshes;
     for (const FootprintPart &part : parts)
-        append(projection, project_mesh(part.mesh->its, part.trafo, []() {}));
-    // Grown by the simplification's tolerance first, so the simplified outline still covers the projection.
-    const double tolerance = scaled(0.05);
-    const ExPolygons footprint = expolygons_simplify(offset_ex(union_ex(projection), float(tolerance)), tolerance);
+        meshes.emplace_back(&part.mesh->its, part.trafo);
+    const ExPolygons footprint = arrangement::mesh_footprint(meshes);
 
     std::lock_guard<std::mutex> lock(footprint_cache_mutex);
     CachedFootprint cached{{}, footprint};
@@ -1580,6 +1577,8 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
     params.grid_engine                         = !settings.classic_engine;
     params.place_in_holes                      = settings.place_in_holes;
     params.group_similar                       = settings.group_similar;
+    // Putting an object inside another's hole takes the search for single spots.
+    params.row_layout                          = !settings.place_in_holes;
     if (settings.center_on_plate)
         params.align_center = Vec2d(0.5, 0.5);
     if (print_config.belt_printer.value) {
