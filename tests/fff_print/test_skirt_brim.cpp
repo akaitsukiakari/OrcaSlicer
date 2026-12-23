@@ -46,6 +46,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/BeltBrim.hpp"
+#include "libslic3r/AABBMesh.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -596,6 +597,46 @@ TEST_CASE("Brim paint above the first layer or erased changes nothing", "[SkirtB
     print.apply(model, config);
     print.process();
     CHECK(brim_points(print) == unpainted);
+}
+
+TEST_CASE("Brush strokes block the brim like a filled face does", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "skirt_loops", 0 }, { "brim_type", "outer_only" }, { "brim_width", 3 }, { "layer_height", 0.2 } });
+    Print print;
+    Model model;
+    ModelVolume &volume = *place_frame_and_post(config, print, model).volumes.front();
+    const Vec3f  center = volume.mesh().bounding_box().center().cast<float>();
+    paint_brim(volume, EnforcerBlockerType::BLOCKER, [&](const Vec3f &c, const Vec3f &n) {
+        return n.z() < -0.9f && std::max(std::abs(c.x() - center.x()), std::abs(c.y() - center.y())) < 3.f;
+    });
+    print.apply(model, config);
+    print.process();
+    const Points filled = brim_points(print);
+    REQUIRE_FALSE(filled.empty());
+    REQUIRE_FALSE(brim_enters_first_layer_hole(print));
+
+    // Strokes across the underside of the post split it into many small facets. Thin gaps keep them from merging.
+    volume.brim_facets.reset();
+    TriangleSelector selector(volume.mesh());
+    const float      bottom = float(volume.mesh().bounding_box().min.z());
+    int              start  = -1;
+    Vec3d            foot;
+    AABBMesh(volume.mesh()).squared_distance(Vec3d(center.x(), center.y(), bottom), start, foot);
+    for (float y = -1.8f; y < 1.9f; y += 0.6f) {
+        const Vec3f from(center.x() - 2.f, center.y() + y, bottom);
+        const Vec3f to(center.x() + 2.f, center.y() + y, bottom);
+        selector.select_patch(start,
+                              TriangleSelector::DoublePointCursor::cursor_factory(from, to, from - Vec3f(0.f, 0.f, 80.f), 0.27f, TriangleSelector::CIRCLE,
+                                                                                  Transform3d::Identity(), TriangleSelector::ClippingPlane()),
+                              EnforcerBlockerType::BLOCKER, Transform3d::Identity(), true);
+    }
+    volume.brim_facets.set(selector);
+    REQUIRE(volume.brim_facets.get_facets_strict(volume, EnforcerBlockerType::BLOCKER).indices.size() > 100);
+    print.apply(model, config);
+    print.process();
+    CHECK_FALSE(brim_enters_first_layer_hole(print));
+    CHECK(brim_points(print) == filled);
 }
 
 TEST_CASE("Uncombined neighboring brims precede their respective objects", "[SkirtBrim]")
