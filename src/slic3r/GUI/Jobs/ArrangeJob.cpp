@@ -1063,16 +1063,49 @@ void ArrangeJob::process(Ctl &ctl)
             imex.finish(items, before, fixed, p);
     };
     using Mode = GLCanvas3D::ArrangeSettings::Mode;
-    if (only_on_partplate && m_keep_on_plate)
-        arrange_keeping_on_plate(arrange);
-    else if (!only_on_partplate && m_mode == int(Mode::FewestPlates))
-        arrange_fewest_plates(arrange);
-    else if (!only_on_partplate && m_mode == int(Mode::LongestPlates))
-        arrange_most_time_per_plate(arrange);
-    else if (!only_on_partplate && m_mode == int(Mode::OnePerPlate))
-        arrange_one_object_per_plate(arrange);
-    else
-        arrange(m_selected, m_unselected, params);
+    const auto run = [&] {
+        if (only_on_partplate && m_keep_on_plate)
+            arrange_keeping_on_plate(arrange);
+        else if (!only_on_partplate && m_mode == int(Mode::FewestPlates))
+            arrange_fewest_plates(arrange);
+        else if (!only_on_partplate && m_mode == int(Mode::LongestPlates))
+            arrange_most_time_per_plate(arrange);
+        else if (!only_on_partplate && m_mode == int(Mode::OnePerPlate))
+            arrange_one_object_per_plate(arrange);
+        else
+            arrange(m_selected, m_unselected, params);
+    };
+    // Items without a place first, then the plates used.
+    const auto cost = [this] {
+        int unfit = int(m_left_in_place.size()), plates = 0;
+        for (const ArrangePolygon &ap : m_selected)
+            if (ap.bed_idx < 0)
+                ++unfit;
+            else
+                plates = std::max(plates, ap.bed_idx + 1);
+        return std::make_pair(unfit, plates);
+    };
+    const ArrangePolygons selected = m_selected;
+    run();
+    // A tower moved to a corner keeps a comfort margin from the plate's edges, which can take
+    // the room the objects need beside it. When they did not all fit on one plate, arrange
+    // again with the towers against the edges, and keep that when it fits more.
+    if (!m_moved_wipe_towers.empty() && cost() > std::make_pair(0, 1) && !ctl.was_canceled()) {
+        const auto            first_cost     = cost();
+        const ArrangePolygons first_selected = m_selected, first_fixed = m_unselected;
+        const auto            first_towers   = m_moved_wipe_towers;
+        const auto            first_left     = m_left_in_place;
+        m_selected = selected;
+        m_left_in_place.clear();
+        move_wipe_towers_to_corners(WIPE_TOWER_MARGIN);
+        run();
+        if (ctl.was_canceled() || cost() >= first_cost) {
+            m_selected          = first_selected;
+            m_unselected        = first_fixed;
+            m_moved_wipe_towers = first_towers;
+            m_left_in_place     = first_left;
+        }
+    }
 
     // sort by item id
     std::sort(m_selected.begin(), m_selected.end(), [](auto a, auto b) {return a.itemid < b.itemid; });
@@ -1464,17 +1497,18 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
     m_plater->m_arrange_running.store(false);
 }
 
-void ArrangeJob::move_wipe_towers_to_corners()
+void ArrangeJob::move_wipe_towers_to_corners(double margin)
 {
     const Points bed = get_bed_shape(*m_plater->config());
+    m_moved_wipe_towers.clear();
     for (const auto &[plate_idx, item_idx] : m_wipe_towers) {
         ArrangePolygon &tower = m_unselected[item_idx];
-        if (move_wipe_tower_to_corner(tower, m_unselected, bed, params.compacted_tower_growth))
+        if (move_wipe_tower_to_corner(tower, m_unselected, bed, params.compacted_tower_growth, margin))
             m_moved_wipe_towers.emplace_back(plate_idx, unscaled(tower.translation));
     }
 }
 
-bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fixed, const Points &bed, coord_t growth)
+bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fixed, const Points &bed, coord_t growth, double margin)
 {
     Polygons obstacles;
     for (const ArrangePolygon &item : fixed)
@@ -1498,7 +1532,7 @@ bool move_wipe_tower_to_corner(ArrangePolygon &tower, const ArrangePolygons &fix
         const Point m(scaled(margin), scaled(margin));
         return std::make_pair(Point(bed_bb.min + m), Point(bed_bb.max - size - m));
     };
-    auto [lo, hi] = anchors(WIPE_TOWER_AUTO_MARGIN);
+    auto [lo, hi] = anchors(margin);
     if (lo.x() > hi.x() || lo.y() > hi.y())
         std::tie(lo, hi) = anchors(WIPE_TOWER_MARGIN);
     if (lo.x() > hi.x() || lo.y() > hi.y())

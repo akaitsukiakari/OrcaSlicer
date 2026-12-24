@@ -2,6 +2,7 @@
 #define ARRANGEJOB_HPP
 
 
+#include "libslic3r/libslic3r.h"
 #include <map>
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
@@ -104,7 +105,8 @@ class ArrangeJob : public Job
     //BBS:prepare the items from current selected partplate
     void prepare_partplate();
     void prepare_wipe_tower();
-    void move_wipe_towers_to_corners();
+    // Moves the prime towers already on a plate to its corners, `margin` mm from the plate's edges.
+    void move_wipe_towers_to_corners(double margin = WIPE_TOWER_AUTO_MARGIN);
     void prepare_belt_regions(int num_plates);
     void prepare_imex_zones();
 
@@ -142,9 +144,10 @@ std::optional<arrangement::ArrangePolygon> get_wipe_tower_arrangepoly(const Plat
 // Moves `tower`, as the arranger sees it on the plate-local `bed`, to the corner of the bed
 // nearest to it where it is clear of the items of `fixed` on its bed. Returns false and leaves
 // it in place when no corner is clear. growth is how far (scaled) the tower's polygon was grown
-// past the tower, as ArrangeParams::compacted_tower_growth gives it.
+// past the tower, as ArrangeParams::compacted_tower_growth gives it. The tower keeps `margin` mm
+// from the bed's edges, or WIPE_TOWER_MARGIN on a bed too small for that.
 bool move_wipe_tower_to_corner(arrangement::ArrangePolygon &tower, const arrangement::ArrangePolygons &fixed, const Points &bed,
-                               coord_t growth);
+                               coord_t growth, double margin = WIPE_TOWER_AUTO_MARGIN);
 // Saves the prime tower position of a plate, in the plate's coordinates.
 void set_wipe_tower_position(int plate_idx, const Vec2d &pos);
 
