@@ -6184,6 +6184,11 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
         }
         // do not process the dragging if the left mouse was set down in another canvas
         else if (is_camera_rotate(evt, button_mappings)) {
+            // Orca: The first event of an orbit fixes its pivot, at the press position if there was a press.
+            if (!m_mouse.is_start_position_3D_defined() && wxGetApp().app_config->get_bool("orbit_around_mouse"))
+                m_mouse.drag.camera_orbit_pivot = get_visible_point(wxGetApp().plater()->get_camera(),
+                    (m_mouse.is_start_position_2D_defined() ? m_mouse.drag.start_position_2D : pos).cast<double>());
+
             // Orca: Rotation and panning use different drag coordinates and cached anchors.
             // Clear the pan state before processing rotation or switching buttons mid-drag.
             m_mouse.set_start_position_2D_as_invalid();
@@ -6215,7 +6220,8 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 else {
                     if (wxGetApp().app_config->get_bool("use_free_camera"))
                         // Virtual track ball (similar to the 3DConnexion mouse).
-                        camera.rotate_local_around_target(Vec3d(rot.y(), rot.x(), 0.));
+                        camera.rotate_local_with_target(Vec3d(rot.y(), rot.x(), 0.),
+                            m_mouse.drag.camera_orbit_pivot.value_or(camera.get_target()));
                     else {
                         // Forces camera right vector to be parallel to XY plane in case it has been misaligned using the 3D mouse free rotation.
                         // It is cheaper to call this function right away instead of testing wxGetApp().plater()->get_mouse3d_controller().connected(),
@@ -6225,6 +6231,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
 
                         camera.recover_from_free_camera();
                         if (evt.ControlDown() || evt.CmdDown()) {
+                            m_mouse.drag.camera_orbit_pivot.reset();
                             if ((m_rotation_center.x() == 0.f) && (m_rotation_center.y() == 0.f) && (m_rotation_center.z() == 0.f)) {
                                 auto canvas_w = float(get_canvas_size().get_width());
                                 auto canvas_h = float(get_canvas_size().get_height());
@@ -7242,6 +7249,8 @@ void GLCanvas3D::mouse_up_cleanup()
     m_moving = false;
     m_camera_movement = false;
     m_mouse.drag.move_volume_idx = -1;
+    if (m_mouse.drag.camera_orbit_pivot.has_value())
+        m_dirty = true; // erases the pivot marker
     m_mouse.set_start_position_3D_as_invalid();
     m_mouse.set_start_position_2D_as_invalid();
     m_mouse.dragging = false;
@@ -11343,6 +11352,7 @@ void GLCanvas3D::_render_overlays()
 {
     _check_and_update_toolbar_icon_scale();
 
+    _render_camera_orbit_pivot();
     _render_assemble_control();
     _render_assemble_info();
 
@@ -13488,6 +13498,9 @@ std::optional<Vec3d> GLCanvas3D::get_camera_orbit_target(ECameraNavigationType n
     if (navigation_type == ECameraNavigationType::Gesture)
         return plate_box.defined ? std::make_optional(plate_box.center()) : std::nullopt;
 
+    if (m_mouse.drag.camera_orbit_pivot.has_value())
+        return m_mouse.drag.camera_orbit_pivot;
+
     const GLGizmosManager::EType gizmo_type = m_gizmos.get_current_type();
     const bool use_scene_target = m_canvas_type == ECanvasType::CanvasAssembleView ||
         gizmo_type == GLGizmosManager::FdmSupports || gizmo_type == GLGizmosManager::Seam ||
@@ -13522,6 +13535,57 @@ std::optional<Vec3d> GLCanvas3D::get_camera_orbit_target(ECameraNavigationType n
 
     // Orca: Preserve the existing zero sentinel used by regular mouse orbit.
     return target.isZero() ? std::nullopt : std::make_optional(target);
+}
+
+std::optional<Vec3d> GLCanvas3D::get_visible_point(const Camera& camera, const Vec2d& screen_position) const
+{
+    Vec3d origin;
+    Vec3d direction;
+    CameraUtils::ray_from_screen_pos(camera, screen_position, origin, direction);
+    if (!origin.allFinite() || !direction.allFinite())
+        return std::nullopt;
+    direction.normalize();
+
+    std::optional<Vec3d> nearest;
+    auto consider = [&nearest, &origin](const std::optional<Vec3d>& point) {
+        if (point.has_value() && (!nearest.has_value() || (*point - origin).squaredNorm() < (*nearest - origin).squaredNorm()))
+            nearest = point;
+    };
+
+    const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
+    if (m_canvas_type == ECanvasType::CanvasPreview)
+        // Toolpaths cannot be raycast, so the sliced models stand in for them.
+        consider(m_gcode_viewer.raycast_shells(origin, direction, clipping_plane));
+    else {
+        for (const std::shared_ptr<SceneRaycasterItem>& item : *m_scene_raycaster.get_raycasters(SceneRaycaster::EType::Volume)) {
+            if (item->is_active())
+                consider(item->get_raycaster()->visible_point(origin, direction, item->get_transform(), clipping_plane, volumes_z_range(*this)));
+        }
+    }
+
+    // The bed is see-through from below.
+    if (is_bed_visible() && direction.z() < -EPSILON) {
+        const BoundingBoxf3 bed_box = m_canvas_type == ECanvasType::CanvasView3D && !m_design_canvas ?
+            wxGetApp().plater()->get_partplate_list().get_bounding_box() : _current_plate_box();
+        const double distance = -origin.z() / direction.z();
+        const Vec3d  point    = origin + distance * direction;
+        if (distance > 0. && bed_box.defined && point.x() >= bed_box.min.x() && point.x() <= bed_box.max.x() &&
+            point.y() >= bed_box.min.y() && point.y() <= bed_box.max.y())
+            consider(point);
+    }
+    return nearest;
+}
+
+void GLCanvas3D::_render_camera_orbit_pivot() const
+{
+    if (!m_mouse.drag.camera_orbit_pivot.has_value())
+        return;
+    const Point  position = CameraUtils::project(wxGetApp().plater()->get_camera(), *m_mouse.drag.camera_orbit_pivot);
+    const ImVec2 center(static_cast<float>(position.x()), static_cast<float>(position.y()));
+    const float  radius    = 0.3f * ImGui::GetFontSize();
+    ImDrawList*  draw_list = ImGui::GetBackgroundDrawList();
+    draw_list->AddCircleFilled(center, 1.4f * radius, IM_COL32_WHITE);
+    draw_list->AddCircleFilled(center, radius, ImGui::GetColorU32(ImGuiWrapper::COL_ORCA));
 }
 
 bool GLCanvas3D::is_bed_visible() const
