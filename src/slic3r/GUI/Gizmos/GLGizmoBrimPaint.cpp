@@ -279,12 +279,11 @@ void GLGizmoBrimPaint::update_from_model_object(bool first_update)
 {
     wxBusyCursor wait;
 
-    const std::vector<ColorRGBA> ebt_colors{GLVolume::NEUTRAL_COLOR, TriangleSelectorGUI::enforcers_color, TriangleSelectorGUI::blockers_color};
     m_triangle_selectors.clear();
     for (const ModelVolume* mv : m_c->selection_info()->model_object()->volumes) {
         if (!mv->is_model_part())
             continue;
-        m_triangle_selectors.emplace_back(std::make_unique<TriangleSelectorPatch>(mv->mesh(), ebt_colors));
+        m_triangle_selectors.emplace_back(std::make_unique<TriangleSelectorPatch>(mv->mesh()));
         // Reset of TriangleSelector is done inside its constructor, so deserialize() does not need to do it again.
         // Enforcers and blockers are the only states: a higher one in the file is reset to NONE.
         m_triangle_selectors.back()->deserialize(mv->brim_facets.get_data(), false, EnforcerBlockerType::BLOCKER);

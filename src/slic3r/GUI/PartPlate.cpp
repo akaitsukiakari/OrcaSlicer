@@ -16,6 +16,7 @@
 #include "libslic3r/ExPolygon.hpp"
 #include <functional>
 #include <iterator>
+#include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/CustomGCode.hpp"
@@ -32,6 +33,7 @@
 #include "libslic3r/ParameterUtils.hpp"
 #include <imgui.h>
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/MachineTopology.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include <cstdlib>
@@ -88,6 +90,7 @@
 
 #include "I18N.hpp"
 #include "GUI_App.hpp"
+#include "FilamentMapPanel.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "BackgroundSlicingProcess.hpp"
@@ -117,6 +120,7 @@
 #include "libslic3r/SLA/Pad.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
+#include "slic3r/GUI/GCodeViewer.hpp"
 #include "slic3r/GUI/GLModel.hpp"
 #include <nlohmann/json.hpp>
 
@@ -784,7 +788,7 @@ void PartPlate::refresh_imex_layout_key()
 }
 
 // Icon column slot of the plate summary icon; the notes icon follows it, then the IMEX mode icon.
-static int plate_summary_icon_slot(bool dual_bbl) { return dual_bbl ? 7 : 6; }
+static int plate_summary_icon_slot(bool shows_filament_map_icon) { return shows_filament_map_icon ? 7 : 6; }
 
 // Reposition the IMEX mode icon without requiring a full set_shape() rebuild.
 static void register_model_for_picking(GLCanvas3D &canvas, PickingModel &model, int id);
@@ -796,10 +800,9 @@ void PartPlate::refresh_imex_icon()
     if (!m_plater) return;
     PresetBundle* preset = wxGetApp().preset_bundle;
     if (!preset) return;
-    bool dual_bbl = preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2;
     auto* is_imex_opt = preset->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex");
     if (is_imex_opt && is_imex_opt->value) {
-        int imex_slot = plate_summary_icon_slot(dual_bbl) + 2;
+        int imex_slot = plate_summary_icon_slot(m_shows_filament_map_icon) + 2;
         calc_vertex_for_icons(imex_slot, m_imex_mode_icon);
         calc_vertex_for_imex_warn_badge(imex_slot, m_imex_warn_icon);
 
@@ -811,6 +814,40 @@ void PartPlate::refresh_imex_icon()
                                                   picking_id_component(PLATE_IMEX_MODE_ID));
             register_model_for_picking(*canvas, m_imex_mode_icon, picking_id_component(PLATE_IMEX_MODE_ID));
         }
+    }
+}
+
+// Places the filament map icon and the icons below it, which move up a slot on a printer that does not show it.
+void PartPlate::place_filament_map_icons()
+{
+    calc_vertex_for_icons(m_shows_filament_map_icon ? 5 : 6, m_plate_filament_map_icon);
+    calc_vertex_for_icons(m_shows_filament_map_icon ? 6 : 5, m_move_front_icon);
+    calc_vertex_for_icons(plate_summary_icon_slot(m_shows_filament_map_icon), m_plate_summary_icon);
+    calc_vertex_for_icons(plate_summary_icon_slot(m_shows_filament_map_icon) + 1, m_plate_notes_icon);
+    auto* is_imex_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex");
+    if (is_imex_opt && is_imex_opt->value) {
+        int imex_slot = plate_summary_icon_slot(m_shows_filament_map_icon) + 2;
+        calc_vertex_for_icons(imex_slot, m_imex_mode_icon);
+        calc_vertex_for_imex_warn_badge(imex_slot, m_imex_warn_icon);
+    }
+}
+
+// Shows or hides the filament map icon when the selected printer's answer changes. The answer can depend on what the
+// printer reports, which the print has only after its apply(), so set_shape() is too early to ask: it also runs while
+// a project load has no plates to ask.
+void PartPlate::refresh_filament_map_icon()
+{
+    const bool shows = selected_printer_shows_filament_map();
+    if (shows == m_shows_filament_map_icon)
+        return;
+    m_shows_filament_map_icon = shows;
+    place_filament_map_icons();
+
+    // Placing an icon destroys the MeshRaycaster that SceneRaycaster holds by raw pointer, so register them all again.
+    if (GLCanvas3D *canvas = m_plater->get_view3D_canvas3D()) {
+        for (int idx = 0; idx < int(GRABBER_COUNT); ++idx)
+            canvas->remove_raycasters_for_picking(SceneRaycaster::EType::Bed, picking_id_component(idx));
+        register_raycasters_for_picking(*canvas);
     }
 }
 
@@ -2601,9 +2638,8 @@ void PartPlate::render_icons(bool bottom, bool only_name, int hover_id)
                     render_icon_texture(m_lock_icon.model, m_partplate_list->m_lockopen_texture);
             }
 
-            PresetBundle* preset = wxGetApp().preset_bundle;
-            bool dual_bbl = (preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
-            if (dual_bbl) {
+            refresh_filament_map_icon();
+            if (m_shows_filament_map_icon) {
                 if (hover_id == PLATE_FILAMENT_MAP_ID){
                     render_icon_texture(m_plate_filament_map_icon.model, m_partplate_list->m_plate_set_filament_map_hovered_texture);
                     set_hover_tooltip(_u8L("Filament grouping"));
@@ -3013,13 +3049,12 @@ void PartPlate::register_raycasters_for_picking(GLCanvas3D &canvas)
     register_model_for_picking(canvas, m_plate_notes_icon, picking_id_component(PLATE_NOTES_ID));
     register_model_for_picking(canvas, m_plate_summary_icon, picking_id_component(PLATE_SUMMARY_ID));
 
-    // Only register filament map button for H2D (dual-extruder Bambu Lab) printers
-    PresetBundle* preset = wxGetApp().preset_bundle;
-    bool dual_bbl = (preset && preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
-    if (dual_bbl)
+    // Only register the filament map button for printers that show the filament map dialog.
+    if (m_shows_filament_map_icon)
         register_model_for_picking(canvas, m_plate_filament_map_icon, picking_id_component(PLATE_FILAMENT_MAP_ID));
 
     // Register IDEX/IQEX mode icon only when IDEX/IQEX is active and geometry is initialized.
+    PresetBundle* preset = wxGetApp().preset_bundle;
     if (preset) {
         auto* is_imex_opt = preset->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex");
         if (is_imex_opt && is_imex_opt->value && m_imex_mode_icon.mesh_raycaster)
@@ -3563,15 +3598,17 @@ std::vector<int> PartPlate::get_effective_exclusion_filament_maps(
     if (extruder_count == 0)
         return result;
 
-    const std::vector<int> configured_map = get_real_filament_maps(g_config);
+    std::vector<int> configured_map = get_real_filament_maps(g_config);
     const FilamentMapMode map_mode = get_real_filament_map_mode(g_config);
-    PresetBundle *preset_bundle = wxGetApp().preset_bundle;
-    const bool is_bambu = preset_bundle != nullptr && preset_bundle->is_bbl_vendor();
+    const bool assigns_tools = selected_printer_assigns_tools();
     const bool automatic = is_auto_filament_map_mode(map_mode);
-    const bool automatic_map_resolved = !automatic || !get_filament_maps().empty();
+    // The printer's lanes fix the toolhead of their filaments, whatever the project's map says.
+    const PresetBundle *preset_bundle = wxGetApp().preset_bundle;
+    const bool lanes_fix_map = preset_bundle != nullptr && apply_lane_feeds(preset_bundle->printers.get_edited_preset().config, configured_map);
+    const bool automatic_map_resolved = lanes_fix_map || !automatic || !get_filament_maps().empty();
     for (size_t filament_id = 0; filament_id < filament_count; ++filament_id) {
         const int extruder_id = bed_exclusion_extruder_for_filament(
-            filament_id, configured_map, map_mode, is_bambu, automatic_map_resolved, extruder_count);
+            filament_id, configured_map, map_mode, assigns_tools, automatic_map_resolved, extruder_count);
         if (extruder_id >= 0)
             result[filament_id] = extruder_id + 1;
     }
@@ -4114,22 +4151,27 @@ arrangement::ArrangePolygon PartPlate::estimate_wipe_tower_polygon(const Dynamic
 	// on cramped plates). std::clamp is UB if lo > hi, so keep every hi >= lo.
 	const float margin = WIPE_TOWER_MARGIN + wp_brim_width;
 	BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format("arrange wipe_tower: wp_brim_width %1%") % wp_brim_width;
-	const float x_hi   = std::max(margin, (float) plate_width - w - margin);
-	const float y_hi   = std::max(margin, (float) plate_depth - depth - margin);
+	// The position is in the printer's frame, where a bed may start below 0 (centred origin).
+	const float bed_x  = float(m_bounding_box.min.x() - m_origin.x());
+	const float bed_y  = float(m_bounding_box.min.y() - m_origin.y());
+	const float x_lo   = bed_x + margin;
+	const float y_lo   = bed_y + margin;
+	const float x_hi   = std::max(x_lo, bed_x + plate_width - w - margin);
+	const float y_hi   = std::max(y_lo, bed_y + plate_depth - depth - margin);
 	const float margin_c = (float) WIPE_TOWER_AUTO_MARGIN + wp_brim_width;
-	float x_lo_c = margin_c, x_hi_c = (float) plate_width - w - margin_c;
-	if (x_lo_c > x_hi_c) { x_lo_c = margin; x_hi_c = x_hi; }
-	float y_lo_c = margin_c, y_hi_c = (float) plate_depth - depth - margin_c;
-	if (y_lo_c > y_hi_c) { y_lo_c = margin; y_hi_c = y_hi; }
+	float x_lo_c = bed_x + margin_c, x_hi_c = bed_x + plate_width - w - margin_c;
+	if (x_lo_c > x_hi_c) { x_lo_c = x_lo; x_hi_c = x_hi; }
+	float y_lo_c = bed_y + margin_c, y_hi_c = bed_y + plate_depth - depth - margin_c;
+	if (y_lo_c > y_hi_c) { y_lo_c = y_lo; y_hi_c = y_hi; }
 	// Drag clamps reach this limit through the volume's bounding box (post-slice: the real
 	// mesh, a couple of mm inside this reserved estimate), so a drop can land slightly out
 	// of bounds — snap it onto the bound; only far-out positions get the comfort re-place.
 	const float tol = 5.f;
 	const float saved_x = x, saved_y = y;
-	const bool  replace_x = x < margin - tol || x > x_hi + tol;
-	const bool  replace_y = y < margin - tol || y > y_hi + tol;
-	x = replace_x ? std::clamp(x, x_lo_c, x_hi_c) : std::clamp(x, margin, x_hi);
-	y = replace_y ? std::clamp(y, y_lo_c, y_hi_c) : std::clamp(y, margin, y_hi);
+	const bool  replace_x = x < x_lo - tol || x > x_hi + tol;
+	const bool  replace_y = y < y_lo - tol || y > y_hi + tol;
+	x = replace_x ? std::clamp(x, x_lo_c, x_hi_c) : std::clamp(x, x_lo, x_hi);
+	y = replace_y ? std::clamp(y, y_lo_c, y_hi_c) : std::clamp(y, y_lo, y_hi);
 	if (relocation != nullptr && (replace_x || replace_y)) {
 		relocation->moved = true;
 		// The footprint keeps clear of every object and its brim, and turns about its anchor
@@ -4149,7 +4191,7 @@ arrangement::ArrangePolygon PartPlate::estimate_wipe_tower_polygon(const Dynamic
 			std::optional<Point> clear = nearest_clear_wipe_tower_anchor(
 				BoundingBox(Point(scaled(x_lo_c), scaled(y_lo_c)), Point(scaled(x_hi_c), scaled(y_hi_c))), tower, objects, saved);
 			if (!clear)
-				clear = nearest_clear_wipe_tower_anchor(BoundingBox(Point(scaled(margin), scaled(margin)), Point(scaled(x_hi), scaled(y_hi))),
+				clear = nearest_clear_wipe_tower_anchor(BoundingBox(Point(scaled(x_lo), scaled(y_lo)), Point(scaled(x_hi), scaled(y_hi))),
 				                                        tower, objects, saved);
 			if (clear) {
 				x = static_cast<float>(unscaled(clear->x()));
@@ -4570,7 +4612,7 @@ bool PartPlate::check_outside(int obj_id, int instance_id, BoundingBoxf3* boundi
 		return *instance_hull;
 	};
 	BoundingBoxf3 plate_box = get_plate_box();
-	this->open_belt_y(plate_box);
+	this->open_belt_edge(plate_box);
 	if (instance_box.max.z() > plate_box.min.z())
 		plate_box.min.z() += instance_box.min.z(); // not considering outsize if sinking
 
@@ -4579,7 +4621,8 @@ bool PartPlate::check_outside(int obj_id, int instance_id, BoundingBoxf3* boundi
 		// m_height mirrors the printer's printable height and is set in CLI mode too, unlike m_plater.
 		if (plate_box.intersects(instance_box)) {
 			// TODO: FIXME: this does not take exclusion area into account
-			const BuildVolume build_volume(get_shape(), m_height, m_extruder_areas, m_extruder_heights);
+			BuildVolume build_volume(get_shape(), m_height, m_extruder_areas, m_extruder_heights);
+			build_volume.set_open_edge(this->belt_open_edge());
 			const auto state = instance->calc_print_volume_state(build_volume);
 			outside = state == ModelInstancePVS_Partly_Outside;
 		}
@@ -5254,21 +5297,7 @@ bool PartPlate::set_shape(const Pointfs& shape, const Pointfs& exclude_areas, co
 			calc_vertex_for_icons(3, m_lock_icon);
 			calc_vertex_for_icons(4, m_plate_settings_icon);
 			// ORCA also change bed_icon_count number in calc_vertex_for_icons() after adding or removing icons for circular shaped beds that uses vertical alingment for icons
-			bool dual_bbl = false;
-			PresetBundle* preset = wxGetApp().preset_bundle;
-			dual_bbl = (preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
-			calc_vertex_for_icons(dual_bbl ? 5 : 6, m_plate_filament_map_icon);
-			calc_vertex_for_icons(dual_bbl ? 6 : 5, m_move_front_icon);
-			calc_vertex_for_icons(plate_summary_icon_slot(dual_bbl), m_plate_summary_icon);
-			calc_vertex_for_icons(plate_summary_icon_slot(dual_bbl) + 1, m_plate_notes_icon);
-			{
-				auto* is_imex_opt = preset->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex");
-				if (is_imex_opt && is_imex_opt->value) {
-					int imex_slot = plate_summary_icon_slot(dual_bbl) + 2;
-					calc_vertex_for_icons(imex_slot, m_imex_mode_icon);
-					calc_vertex_for_imex_warn_badge(imex_slot, m_imex_warn_icon);
-				}
-			}
+			place_filament_map_icons();
 
 			calc_vertex_for_number(0, false, m_plate_idx_icon);
 			// calc vertex for plate name
@@ -5316,16 +5345,18 @@ Polygon PartPlate::get_shared_printable_polygon() const
 }
 
 
-bool PartPlate::belt_open_y() const
+std::optional<BedOpenEdge> PartPlate::belt_open_edge() const
 {
-	// Headless (CLI) plates have no plater and no wxApp behind wxGetApp(); the CLI's own belt
-	// handling lives in Print::validate().
+	// Headless (CLI) plates have no plater and no wxApp behind wxGetApp(); the CLI opens the edge
+	// on its own build volume.
 	if (m_plater == nullptr || wxGetApp().preset_bundle == nullptr)
-		return false;
-	const DynamicPrintConfig &printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
-	const auto *belt       = printer.option<ConfigOptionBool>("belt_printer");
-	const auto *infinite_y = printer.option<ConfigOptionBool>("belt_printer_infinite_y");
-	return belt != nullptr && belt->value && infinite_y != nullptr && infinite_y->value;
+		return std::nullopt;
+	return BeltTransformPipeline::infinite_axis_edge(wxGetApp().preset_bundle->printers.get_edited_preset().config);
+}
+
+void PartPlate::open_belt_edge(BoundingBoxf3 &box) const
+{
+	BuildVolume::open_edge(box, this->belt_open_edge());
 }
 
 bool PartPlate::contains(const Vec3d& point) const
@@ -5347,7 +5378,7 @@ bool PartPlate::contains(const BoundingBoxf3& bb) const
 	print_volume.min(1) -= Slic3r::BuildVolume::BedEpsilon;
 	print_volume.max(0) += Slic3r::BuildVolume::BedEpsilon;
 	print_volume.max(1) += Slic3r::BuildVolume::BedEpsilon;
-	this->open_belt_y(print_volume);
+	this->open_belt_edge(print_volume);
 	return print_volume.contains(bb);
 }
 
@@ -5360,7 +5391,7 @@ bool PartPlate::intersects(const BoundingBoxf3& bb) const
 	print_volume.min(1) -= Slic3r::BuildVolume::BedEpsilon;
 	print_volume.max(0) += Slic3r::BuildVolume::BedEpsilon;
 	print_volume.max(1) += Slic3r::BuildVolume::BedEpsilon;
-	this->open_belt_y(print_volume);
+	this->open_belt_edge(print_volume);
 	return print_volume.intersects(bb);
 }
 
@@ -7036,6 +7067,11 @@ int PartPlateList::select_plate(int index)
 	//BBS
 	if(m_model)
 		m_model->curr_plate_index = index;
+
+    if (previous_index != index && m_intialized && m_plater != nullptr) {
+        if (GLCanvas3D* canvas = m_plater->get_preview_canvas3D())
+            canvas->get_gcode_viewer().reset_gcode_text_view();
+    }
 
 	//BBS update bed origin
 	if (m_intialized && m_plater) {

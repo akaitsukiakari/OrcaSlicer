@@ -69,6 +69,7 @@ namespace Slic3r {
 struct PlateData;
 typedef std::vector<PlateData*> PlateDataPtrs;
 struct PublishedMaterialEntry;
+struct PublishedSelection;
 class TriangleMesh;
 namespace Search {
 class OptionsSearcher;
@@ -181,6 +182,8 @@ class Sidebar : public wxPanel
     SyncAmsInfoDialog*                      m_sync_dlg{nullptr};
 
     void update_sync_ams_btn_enable(wxUpdateUIEvent &e);
+    // Fills the printer setting "Toolhead each lane feeds" from what the printer reported with its lanes.
+    void update_lane_feeds_from_printer();
 
 public:
     enum DockingState
@@ -245,6 +248,8 @@ public:
     // BBS
     void on_bed_type_change(BedType bed_type);
     void load_ams_list(MachineObject* obj);
+    // Shows, beside each synced filament, the level its slot on the selected printer reports now.
+    void update_filament_levels();
     std::map<int, DynamicPrintConfig> build_filament_ams_list(MachineObject* obj);
     // Synchronize Filament List from AMS: the printer's slots read again, the sync dialog where it asks, and the sync
     // with its choice (Ops::apply_ams_sync()). Returns why it did not sync, after the warning it showed the person, or
@@ -687,8 +692,15 @@ public:
     // as they are, and the signed-in account is not added as the designer. False when the write fails.
     bool export_3mf_copy(const boost::filesystem::path& output_path);
     // Export a "published" 3MF embedding the author-selected settings in the file metadata; a
-    // pure export that leaves the in-memory project untouched.
-    int  export_published_3mf(const std::vector<std::string>& published_keys, const std::vector<Slic3r::PublishedMaterialEntry>& material_keys);
+    // pure export that leaves the in-memory project untouched. This form asks for the file with a
+    // save dialog; it returns the path written, empty when nothing was, and `error` says why when
+    // the write failed (no message box).
+    std::string export_published_3mf(const Slic3r::PublishedSelection& selection, std::string* error = nullptr);
+    // The same write to `path`, with no dialog and no message box: 0 on success, else 1 with the
+    // reason in `error`. `notices` gets one line per slot whose printer variant its filament does not
+    // define (the file still carries the value the slot prints with).
+    int export_published_3mf_to(const std::string& path, const Slic3r::PublishedSelection& selection,
+                                std::string* error = nullptr, std::vector<std::string>* notices = nullptr);
     // Session-level stash of the last published selection, seeded into the Publish dialog on
     // open and written on publish or on loading a published 3MF
     bool get_pending_published(std::vector<std::string>& out_keys, std::vector<Slic3r::PublishedMaterialEntry>& out_material, bool& out_legacy_process) const;
@@ -1121,10 +1133,9 @@ public:
     // re-assigns concrete volumes in the grouping dialog).
     void update_filament_volume_map(int extruder_id, int volume_type);
 
-#if ENABLE_ENVIRONMENT_MAP
-    void init_environment_texture();
-    unsigned int get_environment_texture_id() const;
-#endif // ENABLE_ENVIRONMENT_MAP
+    // The realistic view's environment map texture, the one SETTING_OPENGL_REALISTIC_ENV_MAP names, loaded on the
+    // first call and again once another is picked; 0 when disabled or when it cannot be loaded. GL context current.
+    unsigned int get_realistic_env_map_id();
 
     const BuildVolume& build_volume() const;
 
