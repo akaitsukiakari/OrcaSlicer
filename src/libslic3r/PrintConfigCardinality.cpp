@@ -34,6 +34,9 @@ static const std::set<std::string> per_filament_extra_keys = {
     "filament_colour",          // deliberately commented out of filament_options()
     "filament_colour_type",
     "filament_multi_colour",
+    // Orca fork: the Spoolman spool's price and density per slot, sized by PresetBundle.
+    "filament_spool_cost",
+    "filament_spool_density",
     // Mixed-colour slot metadata: one entry per slot, kept in step by PresetBundle's slot sizing.
     "filament_is_mixed",
     "filament_mixed_components",
