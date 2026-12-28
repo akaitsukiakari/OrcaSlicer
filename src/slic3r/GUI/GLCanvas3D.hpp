@@ -472,6 +472,8 @@ class GLCanvas3D
             Point move_start_threshold_position_2D{ Invalid_2D_Point };
             // Orca: Keep the world-space point selected at the start of a mouse pan.
             std::optional<Vec3d> camera_pan_anchor;
+            // Orca: The point under the mouse where the current orbit started, see "orbit_around_mouse".
+            std::optional<Vec3d> camera_orbit_pivot;
         };
 
         bool dragging{ false };
@@ -489,7 +491,10 @@ class GLCanvas3D
             drag.start_position_2D = Drag::Invalid_2D_Point;
             drag.camera_pan_anchor.reset();
         }
-        void set_start_position_3D_as_invalid() { drag.start_position_3D = Drag::Invalid_3D_Point; }
+        void set_start_position_3D_as_invalid() {
+            drag.start_position_3D = Drag::Invalid_3D_Point;
+            drag.camera_orbit_pivot.reset();
+        }
         void set_move_start_threshold_position_2D_as_invalid() { drag.move_start_threshold_position_2D = Drag::Invalid_2D_Point; }
 
         bool is_start_position_2D_defined() const { return (drag.start_position_2D != Drag::Invalid_2D_Point); }
@@ -1851,6 +1856,9 @@ private:
     ClippingPlane get_raycaster_clipping_plane() const;
     bool is_bed_visible() const;
     std::optional<Vec3d> get_camera_orbit_target(ECameraNavigationType navigation_type) const;
+    // The nearest point drawn at the screen position, on an object (or the face it is cut at) or on a plate.
+    std::optional<Vec3d> get_visible_point(const Camera& camera, const Vec2d& screen_position) const;
+    void _render_camera_orbit_pivot() const;
     Vec3d get_camera_pan_anchor(Camera& camera, ECameraNavigationType navigation_type,
         const Vec2d& screen_position) const;
 

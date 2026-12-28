@@ -226,6 +226,16 @@ public:
         size_t* facet_idx = nullptr // index of the facet hit
     ) const;
 
+    // Returns the point (in world coords) where the ray first meets the part of the mesh drawn within the clipping plane
+    // and z_range: its surface, or the cut face where the ray enters the solid through a cut. The direction must be normalized.
+    std::optional<Vec3d> visible_point(
+        const Vec3d& origin, // in world coords
+        const Vec3d& direction, // in world coords
+        const Transform3d& trafo, // how to get the mesh into world coords
+        const ClippingPlane& clipping_plane,
+        const std::array<float, 2>& z_range // in world coords
+    ) const;
+
     // Given a point in world coords, the method returns closest point on the mesh.
     // The output is in mesh coords.
     // normal* can be used to also get normal of the respective triangle.
