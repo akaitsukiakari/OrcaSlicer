@@ -384,6 +384,9 @@ void AppConfig::set_defaults()
     if (get("zoom_to_mouse").empty())
         set_bool("zoom_to_mouse", false);
 
+    if (get("orbit_around_mouse").empty())
+        set_bool("orbit_around_mouse", false);
+
 #ifdef SLIC3R_CAD
     // Experimental parametric Design tab. Off by default: the tab is not created at all
     // until this is turned on, so nothing it builds reaches an unsuspecting user.

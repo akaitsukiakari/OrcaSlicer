@@ -28,6 +28,10 @@
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/SceneRaycaster.hpp"
 
+#include <array>
+#include <cstdlib>
+#include <limits>
+
 using namespace Slic3r;
 using namespace Slic3r::GUI;
 
@@ -185,4 +189,65 @@ TEST_CASE("Navigation ignores volume surfaces removed by the clipping plane", "[
     REQUIRE(hit.is_valid());
     CHECK(hit.raycaster_id == 1);
     CHECK_THAT(hit.position.y(), Catch::Matchers::WithinAbs(150.0, 1e-4));
+}
+
+namespace {
+
+constexpr std::array<float, 2> whole_height{ -std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+
+} // namespace
+
+TEST_CASE("The visible point of an uncut model is the surface facing the camera", "[SceneRaycaster]")
+{
+    // Mirrored and scaled, so that neither the winding nor distances in mesh coords can be relied upon.
+    const Transform3d trafo = Geometry::translation_transform({10.0, 100.0, 0.0}) * Geometry::scale_transform({-2.0, 2.0, 2.0});
+    const MeshRaycaster cube(make_cube(20.0, 20.0, 20.0));
+
+    const auto point = cube.visible_point({0.0, 0.0, 10.0}, Vec3d::UnitY(), trafo, ClippingPlane::ClipsNothing(), whole_height);
+    REQUIRE(point.has_value());
+    CHECK_THAT((*point - Vec3d(0.0, 100.0, 10.0)).norm(), Catch::Matchers::WithinAbs(0.0, 1e-3));
+
+    CHECK_FALSE(cube.visible_point({50.0, 0.0, 10.0}, Vec3d::UnitY(), trafo, ClippingPlane::ClipsNothing(), whole_height).has_value());
+}
+
+TEST_CASE("The visible point of a model cut through its solid is on the cut face", "[SceneRaycaster]")
+{
+    const MeshRaycaster cube(make_cube(20.0, 20.0, 20.0));
+
+    // Looking down onto the layers up to z = 5.
+    const auto layer = cube.visible_point({10.0, 10.0, 100.0}, -Vec3d::UnitZ(), Transform3d::Identity(), ClippingPlane::ClipsNothing(), {0.f, 5.f});
+    REQUIRE(layer.has_value());
+    CHECK_THAT(layer->z(), Catch::Matchers::WithinAbs(5.0, 1e-3));
+
+    // Looking along Y at a section view that removes everything in front of y = 8.
+    const auto section = cube.visible_point({10.0, -50.0, 10.0}, Vec3d::UnitY(), Transform3d::Identity(), ClippingPlane(-Vec3d::UnitY(), -8.0), whole_height);
+    REQUIRE(section.has_value());
+    CHECK_THAT(section->y(), Catch::Matchers::WithinAbs(8.0, 1e-3));
+}
+
+TEST_CASE("A model has no visible point where it is cut away", "[SceneRaycaster]")
+{
+    const MeshRaycaster cube(make_cube(20.0, 20.0, 20.0));
+    const Vec3d origin(10.0, -50.0, 10.0);
+
+    CHECK_FALSE(cube.visible_point(origin, Vec3d::UnitY(), Transform3d::Identity(), ClippingPlane::ClipsNothing(), {0.f, 5.f}).has_value());
+    CHECK_FALSE(cube.visible_point(origin, Vec3d::UnitY(), Transform3d::Identity(), ClippingPlane(-Vec3d::UnitY(), -30.0), whole_height).has_value());
+}
+
+TEST_CASE("Orbiting around a visible point keeps it in place on the screen", "[SceneRaycaster]")
+{
+    const auto type = GENERATE(Camera::EType::Perspective, Camera::EType::Ortho);
+    const bool free_camera = GENERATE(false, true);
+    Camera camera = horizontal_camera(type);
+    const Vec3d pivot(12.0, 90.0, 4.0);
+    const Point before = CameraUtils::project(camera, pivot);
+
+    if (free_camera)
+        camera.rotate_local_with_target({0.3, 0.2, 0.0}, pivot);
+    else
+        camera.rotate_on_sphere_with_target(0.3, 0.2, true, pivot);
+
+    const Point after = CameraUtils::project(camera, pivot);
+    CHECK(std::abs(after.x() - before.x()) <= 1);
+    CHECK(std::abs(after.y() - before.y()) <= 1);
 }

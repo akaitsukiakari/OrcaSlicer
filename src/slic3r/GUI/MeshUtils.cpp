@@ -584,6 +584,45 @@ bool MeshRaycaster::closest_hit(const Vec2d& mouse_pos, const Transform3d& trafo
     return true;
 }
 
+std::optional<Vec3d> MeshRaycaster::visible_point(const Vec3d& origin, const Vec3d& direction, const Transform3d& trafo,
+    const ClippingPlane& clipping_plane, const std::array<float, 2>& z_range) const
+{
+    // The part of the ray that is not cut away.
+    double t_min = 0.;
+    double t_max = std::numeric_limits<double>::max();
+    // Keeps the points where distance + t * rate >= 0.
+    auto clip = [&t_min, &t_max](double distance, double rate) {
+        if (std::abs(rate) < 1e-9) {
+            if (distance < 0.)
+                t_max = -1.;
+        }
+        else if (rate > 0.)
+            t_min = std::max(t_min, -distance / rate);
+        else
+            t_max = std::min(t_max, -distance / rate);
+    };
+    if (clipping_plane.is_active())
+        clip(clipping_plane.distance(origin), -clipping_plane.get_normal().dot(direction));
+    clip(origin.z() - z_range[0], direction.z());
+    clip(z_range[1] - origin.z(), -direction.z());
+    if (t_min > t_max)
+        return std::nullopt;
+
+    // The direction is not normalized in mesh coords, so that distances along the ray stay the world's.
+    const Transform3d inverse_trafo  = trafo.inverse();
+    const Vec3d       mesh_direction = inverse_trafo.linear() * direction;
+    for (const AABBMesh::hit_result& hit : m_emesh.query_ray_hits(inverse_trafo * origin, mesh_direction)) {
+        if (hit.distance() < t_min)
+            continue;
+        if (hit.normal().dot(mesh_direction) < 0.)
+            return hit.distance() <= t_max ? std::make_optional<Vec3d>(origin + hit.distance() * direction) : std::nullopt;
+        // Leaving the solid without having entered it: the ray came in through the cut.
+        if (t_min > 0.)
+            return std::make_optional<Vec3d>(origin + t_min * direction);
+    }
+    return std::nullopt;
+}
+
 Vec3f MeshRaycaster::get_closest_point(const Vec3f& point, Vec3f* normal) const
 {
     int idx = 0;

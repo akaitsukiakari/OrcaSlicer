@@ -4349,12 +4349,6 @@ void GCodeViewer::render_shells()
 // A layer with no extrusion has no height of its own; the nearest one below stands in for it.
 std::optional<std::array<float, 2>> GCodeViewer::solid_model_z_range() const
 {
-    auto layer_top = [this](size_t id) {
-        float z = m_viewer.get_layer_z(id);
-        while (z == 0.0f && id > 0)
-            z = m_viewer.get_layer_z(--id);
-        return z;
-    };
     const libvgcode::Interval whole = m_viewer.get_reduced_detail_whole_layers();
     const float z_top = (whole[1] > 0) ? layer_top(whole[1] - 1) - 0.001f : -FLT_MAX;
     const float z_bottom = layer_top(whole[0]) + 0.001f;
@@ -4362,6 +4356,40 @@ std::optional<std::array<float, 2>> GCodeViewer::solid_model_z_range() const
     if (z_top <= z_bottom)
         return std::nullopt;
     return std::array<float, 2>{ z_bottom, z_top };
+}
+
+float GCodeViewer::layer_top(size_t id) const
+{
+    float z = m_viewer.get_layer_z(id);
+    while (z == 0.0f && id > 0)
+        z = m_viewer.get_layer_z(--id);
+    return z;
+}
+
+std::optional<Vec3d> GCodeViewer::raycast_shells(const Vec3d& origin, const Vec3d& direction, const ClippingPlane& clipping_plane) const
+{
+    // a belt printer's toolpaths are not drawn where the shells are
+    if (m_belt_view_enabled)
+        return std::nullopt;
+
+    std::array<float, 2> z_range{ -FLT_MAX, FLT_MAX };
+    // objects printed one by one have no single height to cut them at
+    if (m_layers_z_rising && m_viewer.get_layers_count() > 0) {
+        const libvgcode::Interval& layers = m_viewer.get_layers_view_range();
+        if (layers[0] > 0)
+            z_range[0] = layer_top(layers[0] - 1);
+        z_range[1] = layer_top(layers[1]);
+    }
+
+    std::optional<Vec3d> nearest;
+    for (const GLVolume* volume : m_shells.volumes.volumes) {
+        if (volume->mesh_raycaster == nullptr)
+            continue;
+        const std::optional<Vec3d> point = volume->mesh_raycaster->visible_point(origin, direction, volume->world_matrix(), clipping_plane, z_range);
+        if (point.has_value() && (!nearest.has_value() || (*point - origin).squaredNorm() < (*nearest - origin).squaredNorm()))
+            nearest = point;
+    }
+    return nearest;
 }
 
 void GCodeViewer::init_solid_model_caps(const std::array<float, 2>& z_range, std::array<SolidModelCap, 3>& caps) const

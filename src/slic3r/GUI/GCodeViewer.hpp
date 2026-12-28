@@ -406,6 +406,8 @@ private:
     bool m_layers_z_rising{ true };
     // the heights the solid model is cut at, unset where the toolpaths cover the whole range
     std::optional<std::array<float, 2>> solid_model_z_range() const;
+    // The height of the layer, or of the nearest one below it with an extrusion.
+    float layer_top(size_t id) const;
     void render_solid_model(int canvas_width, int canvas_height);
     void render_solid_model_casters(const Transform3d& light_view_matrix, const Transform3d& light_projection_matrix);
     // A cut face of the solid model: a quad in the cut plane, drawn where a body cut at it alone is
@@ -579,6 +581,8 @@ public:
     const std::vector<GCodeProcessorResult::ObjectMass>& get_object_masses() const { return m_object_masses; }
     const std::vector<GCodeProcessorResult::ObjectMass>& get_body_masses() const { return m_body_masses; }
     const std::vector<GCodeProcessorResult::ObjectMass>& get_support_masses() const { return m_support_masses; }
+    // The nearest point of the sliced models along a ray in world coordinates, cut to the layers shown and by the clipping plane.
+    std::optional<Vec3d> raycast_shells(const Vec3d& origin, const Vec3d& direction, const ClippingPlane& clipping_plane) const;
     size_t get_vertices_count() const { return m_viewer.get_vertices_count(); }
     size_t get_layers_count() const { return m_viewer.get_layers_count(); }
     // ORCA: realistic view. Changes whenever the toolpaths casting shadows do.
