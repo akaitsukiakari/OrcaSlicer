@@ -5,6 +5,7 @@
 #include "Semver.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/UpdateHandoff.hpp"
 #include "libslic3r/Format/DRC.hpp"
 #include "AppConfig.hpp"
 //BBS
@@ -38,7 +39,10 @@
 #include <boost/nowide/fstream.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 #include <boost/property_tree/ptree_fwd.hpp>
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/split.hpp>
 #include <boost/format/format_fwd.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/uuid/uuid.hpp>
@@ -204,16 +208,15 @@ void AppConfig::set_defaults()
         if (get("toolkit_size").empty())
             set("toolkit_size", "100");
 
-#if ENABLE_ENVIRONMENT_MAP
-        if (get("use_environment_map").empty())
-            set("use_environment_map", false);
-#endif // ENABLE_ENVIRONMENT_MAP
-
         if (get("use_inches").empty())
             set("use_inches", "0");
 
         if (get("default_page").empty())
             set("default_page", "0");
+
+        // The legacy check_stable_update_only key is not migrated: it defaulted to false in every
+        // saved config, so it does not record a choice. An empty update_channel means Stable until
+        // the user picks a channel in Preferences.
     }
     else {
 #ifdef _WIN32
@@ -263,6 +266,10 @@ void AppConfig::set_defaults()
     // ORCA: whether realistic view gives the opaque toolpaths a glossy highlight
     if (get(SETTING_OPENGL_REALISTIC_GLOSS).empty())
         set_bool(SETTING_OPENGL_REALISTIC_GLOSS, true);
+
+    // ORCA: whether realistic view draws the bed as a textured build sheet
+    if (get(SETTING_OPENGL_REALISTIC_TEXTURED_BED).empty())
+        set_bool(SETTING_OPENGL_REALISTIC_TEXTURED_BED, true);
 
     // ORCA: view type the G-code preview opens with. "auto" keeps the automatic choice (Filament for
     // multi material prints, Line Type for single material ones), "last" restores the view type the user
@@ -354,6 +361,9 @@ void AppConfig::set_defaults()
 
     if (get(SETTING_OPENGL_REALISTIC_PREVIEW).empty())
         set_bool(SETTING_OPENGL_REALISTIC_PREVIEW, false);
+
+    if (get(SETTING_OPENGL_REALISTIC_ENV_MAP).empty())
+        set(SETTING_OPENGL_REALISTIC_ENV_MAP, SETTING_OPENGL_REALISTIC_ENV_MAP_DISABLED);
 
     if (get(SETTING_OPENGL_SHADING_MODEL).empty())
         set(SETTING_OPENGL_SHADING_MODEL, "gouraud");
@@ -520,10 +530,6 @@ void AppConfig::set_defaults()
     if (get(SETTING_USE_ENCRYPTED_TOKEN_FILE).empty())
         set_bool(SETTING_USE_ENCRYPTED_TOKEN_FILE, false);
 #endif
-
-    if(get("check_stable_update_only").empty()) {
-        set_bool("check_stable_update_only", false);
-    }
 
     // Orca
     if(get("show_splash_screen").empty()) {
@@ -1000,6 +1006,8 @@ std::string AppConfig::load(bool read_only)
                         local_machine.dev_ip = p["dev_ip"].get<std::string>();
                     if (p.contains("printer_type"))
                         local_machine.printer_type = p["printer_type"].get<std::string>();
+                    if (p.contains("model_code"))
+                        local_machine.model_code = p["model_code"].get<std::string>();
                     if (p.contains("printer_agent_id"))
                         local_machine.printer_agent_id = p["printer_agent_id"].get<std::string>();
                     // Entries saved before agents were recorded have none. Bambu printers are keyed by
@@ -1216,6 +1224,8 @@ std::string AppConfig::build_json()
         m_json["dev_name"]         = local_machine.second.dev_name;
         m_json["dev_ip"]           = local_machine.second.dev_ip;
         m_json["printer_type"]     = local_machine.second.printer_type;
+        if (!local_machine.second.model_code.empty())
+            m_json["model_code"] = local_machine.second.model_code;
         m_json["printer_agent_id"] = local_machine.second.printer_agent_id;
         m_json["access_code"]      = local_machine.second.access_code;
         if (!local_machine.second.ca_file.empty())
@@ -1744,6 +1754,23 @@ std::vector<std::string> AppConfig::get_pinned_projects() const { return get_pat
 
 void AppConfig::set_pinned_projects(const std::vector<std::string>& pinned_projects) { set_path_list("pinned_projects", pinned_projects); }
 
+std::vector<std::string> AppConfig::get_favorite_sparse_infill_patterns() const
+{
+    std::vector<std::string> patterns;
+    std::string              value;
+    // Until some are picked, the most common patterns.
+    if (!get("app", SETTING_FAVORITE_SPARSE_INFILL_PATTERNS, value))
+        value = "rectilinear;grid;cubic;adaptivecubic;lightning;crosshatch;gyroid";
+    if (!value.empty())
+        boost::split(patterns, value, boost::is_any_of(";"));
+    return patterns;
+}
+
+void AppConfig::set_favorite_sparse_infill_patterns(const std::vector<std::string>& patterns)
+{
+    set("app", SETTING_FAVORITE_SPARSE_INFILL_PATTERNS, boost::join(patterns, ";"));
+}
+
 void AppConfig::set_mouse_device(const std::string& name, double translation_speed, double translation_deadzone,
                                  float rotation_speed, float rotation_deadzone, double zoom_speed, bool swap_yz, bool invert_x, bool invert_y, bool invert_z, bool invert_yaw, bool invert_pitch, bool invert_roll)
 {
@@ -2199,6 +2226,40 @@ bool AppConfig::exists()
 std::string AppConfig::load_if_exists()
 {
     return boost::filesystem::exists(loading_path()) ? load(/*read_only=*/true) : std::string();
+}
+
+std::string AppConfig::installed_channel(const std::string& install_root) const
+{
+    return get(install_identity_key(install_root) + ".channel");
+}
+
+void AppConfig::set_installed_build(const std::string& install_root, const std::string& channel,
+                                    const std::string& artifact)
+{
+    const std::string key = install_identity_key(install_root);
+    set(key, artifact);
+    set(key + ".channel", channel);
+}
+
+void AppConfig::migrate_installed_artifact(const std::string& install_root)
+{
+    const std::string key = install_identity_key(install_root);
+
+    const std::string legacy_artifact = get("installed_artifact");
+    if (!legacy_artifact.empty()) {
+        if (get(key).empty())
+            set(key, legacy_artifact);
+        // The keyed slot is authoritative from here on, or the unkeyed value would be claimed
+        // by whichever copy of the application starts next.
+        erase("app", "installed_artifact");
+    }
+
+    const std::string legacy_channel = get("installed_channel");
+    if (!legacy_channel.empty()) {
+        if (get(key + ".channel").empty())
+            set(key + ".channel", legacy_channel);
+        erase("app", "installed_channel");
+    }
 }
 
 }; // namespace Slic3r
