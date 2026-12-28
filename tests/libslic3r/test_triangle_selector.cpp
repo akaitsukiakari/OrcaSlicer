@@ -352,7 +352,7 @@ TEST_CASE("Remapping paint onto an unchanged mesh copies it exactly", "[Triangle
 TEST_CASE("Remapping paint onto a mesh with rotated triangle vertices keeps the paint", "[TriangleSelector]")
 {
     const TriangleMesh mesh  = make_sphere(20., 2 * PI / 48);
-    const auto         paint = brush_paint(mesh, 64);
+    const auto         paint = brush_paint(mesh, 2 * int(EnforcerBlockerType::ExtruderMax));
 
     TriangleMesh rotated = mesh;
     for (size_t i = 0; i < rotated.its.indices.size(); ++i) {
