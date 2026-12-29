@@ -11701,6 +11701,13 @@ void Plater::priv::reset(bool apply_presets_change, bool reload_presets)
     // perimeters or infill would keep running on freed layers.
     this->background_process.stop();
 
+    // The object, part and layer tabs keep pointers to the objects and volumes they show, which
+    // clear_objects() below frees. The selection change that normally drops them is skipped while the
+    // app closes, and load_current_presets() then reads them (the part tab's brim toggle).
+    for (Tab* tab : wxGetApp().model_tabs_list)
+        if (auto* model_tab = dynamic_cast<TabPrintModel*>(tab); model_tab != nullptr && model_tab->has_model_config())
+            model_tab->set_model_config({});
+
     //BBS: clear the partplate list's object before object cleared
     partplate_list.reinit();
     partplate_list.update_slice_context_to_current_plate(background_process);
