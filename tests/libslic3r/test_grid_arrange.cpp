@@ -470,6 +470,45 @@ TEST_CASE("The block layout keeps items clear of fixed items and fills the next 
     CHECK(on_second > 0);
 }
 
+TEST_CASE("Objects of filaments that may not share a plate share it once any materials are allowed together", "[GridArrange]")
+{
+    // Three long bars and four small hooks of another filament, beside a prime tower.
+    ArrangePolygons items;
+    for (int i = 0; i < 7; ++i) {
+        items.push_back(item(i < 3 ? rectangle(235, 17) : rectangle(11, 27)));
+        items.back().inflation          = scaled(1.);
+        items.back().extrude_ids        = {i < 3 ? 1 : 2};
+        items.back().filament_temp_type = FilamentTempType::LowTemp;
+    }
+    ArrangePolygon tower = item(rectangle(35, 35));
+    tower.is_virt_object = true;
+    tower.is_wipe_tower  = true;
+    tower.translation    = Vec2crd(scaled(220.), scaled(220.));
+    tower.bed_idx        = 0;
+    ArrangePolygons fixed{tower};
+
+    ArrangeParams params = block_params();
+    SECTION("high and low temperatures")
+    {
+        for (int i = 0; i < 3; ++i)
+            items[i].filament_temp_type = FilamentTempType::HighTemp;
+    }
+    SECTION("one material per plate") { params.allow_multi_materials_on_same_plate = false; }
+
+    const auto on_first = [](const ArrangePolygons &arranged) {
+        return std::count_if(arranged.begin(), arranged.end(), [](const ArrangePolygon &ap) { return ap.bed_idx == 0; });
+    };
+    ArrangePolygons kept_apart = items;
+    arrange(kept_apart, fixed, bed(270, 270), params);
+    CHECK(on_first(kept_apart) < 7);
+
+    allow_any_materials_together(items, fixed, params);
+    arrange(items, fixed, bed(270, 270), params);
+    CHECK(on_first(items) == 7);
+    for (const ArrangePolygon &ap : items)
+        CHECK(overlap(ap, tower) < no_area);
+}
+
 TEST_CASE("The mesh footprint covers a mesh's projection closely", "[GridArrange]")
 {
     const indexed_triangle_set cube = its_make_cube(30., 20., 10.);

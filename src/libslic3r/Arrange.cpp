@@ -335,6 +335,14 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
         : (ap.is_extrusion_cali_object ? 0 : scale_(exclusion_gap)); });
 }
 
+void allow_any_materials_together(ArrangePolygons& items, ArrangePolygons& fixed, ArrangeParams& params)
+{
+    params.allow_multi_materials_on_same_plate = true;
+    for (ArrangePolygons* list : {&items, &fixed})
+        for (ArrangePolygon& ap : *list)
+            ap.filament_temp_type = FilamentTempType::HighLowCompatible;
+}
+
 double compacted_tower_arrange_clearance(const ArrangePolygons& placed, const ArrangeParams& params, double toolhead_radius)
 {
     // The head body sits above the nozzle cone, so an object that rises no higher than nozzle_height
