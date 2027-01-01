@@ -408,6 +408,16 @@ std::vector<Preference> build_table()
                   "Uses more memory and graphics memory: roughly 50 to 200 MB of memory and 15 to 65 MB of graphics memory "
                   "for each plate of a few hours. Off: only the plate shown is kept.")});
 
+    //// BEHAVIOUR > Build plate
+    // Orca fork
+    t.section(kBehaviour, L("Build plate"));
+    t.checkbox("plate_type_indicator", L("Show the plate type on the bed"),
+               {L("Tint each plate in the color of its plate type and write the type's name under its front edge, in the "
+                  "Prepare and Preview views. Only for printers with a choice of plate types.")});
+    t.checkbox("plate_type_confirm_print", L("Confirm the plate type before printing"),
+               {L("Before a plate is printed or sent to the printer, show its plate type and first layer bed temperature "
+                  "and ask to confirm that plate is on the printer. Only for printers with a choice of plate types.")});
+
     //// BEHAVIOUR > Preset
     t.section(kBehaviour, L("Preset"));
     t.checkbox("remember_printer_config", L("Remember printer configuration"),
@@ -1032,7 +1042,7 @@ const std::vector<std::string>& canvas_preferences()
         SETTING_OPENGL_SHOW_RENDER_TIMINGS, SETTING_OPENGL_SCENE_CACHE,       SETTING_OPENGL_SKIP_IDENTICAL_FRAMES,
         SETTING_OPENGL_REALISTIC_SHADOWS,   SETTING_OPENGL_REALISTIC_GLOSS,   SETTING_OPENGL_OUTLINE_PERSISTENT,
         SETTING_OPENGL_OUTLINE_COLOR,       SETTING_OPENGL_SELECTION_OUTLINE_COLOR, SETTING_OPENGL_REALISTIC_ENV_MAP,
-        SETTING_OPENGL_REALISTIC_TEXTURED_BED};
+        SETTING_OPENGL_REALISTIC_TEXTURED_BED, "plate_type_indicator"};
     return keys;
 }
 

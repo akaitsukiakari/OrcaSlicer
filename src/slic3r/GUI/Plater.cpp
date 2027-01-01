@@ -314,6 +314,7 @@
 #include "PhysicalPrinterDialog.hpp"
 #include "PrintHostDialogs.hpp"
 #include "PlateSettingsDialog.hpp"
+#include "PlateTypeIndicator.hpp"
 #include "PlateSummaryDialog.hpp"
 #include "DailyTips.hpp"
 #include "CreatePresetsDialog.hpp"
@@ -14937,6 +14938,8 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print plate event\n" ;
     }
+    if (!confirm_plate_type_before_print(q, PLATE_CURRENT_IDX))
+        return;
 
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
     if (preset_bundle.use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents")) {
@@ -14958,6 +14961,8 @@ void Plater::priv::open_machine_select_dialog(int plate_idx, PrintFromType print
 
 void Plater::priv::on_action_send_to_multi_machine(SimpleEvent&)
 {
+    if (!confirm_plate_type_before_print(q, PLATE_CURRENT_IDX))
+        return;
     if (!m_send_multi_dlg)
         m_send_multi_dlg = new SendMultiMachinePage(q);
     m_send_multi_dlg->prepare(partplate_list.get_curr_plate_index());
@@ -15086,6 +15091,8 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print all event\n" ;
     }
+    if (!confirm_plate_type_before_print(q, PLATE_ALL_IDX))
+        return;
 
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
     if (preset_bundle.use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents")) {
@@ -15107,6 +15114,8 @@ void Plater::priv::on_action_send_gcode(SimpleEvent&)
 {
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received export gcode event\n" ;
+        if (!confirm_plate_type_before_print(q, PLATE_CURRENT_IDX))
+            return;
         q->send_gcode_legacy();
     }
 }
@@ -15131,6 +15140,8 @@ void Plater::priv::on_action_export_to_sdcard(SimpleEvent&)
 {
 	if (q != nullptr) {
 		BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received export sliced file event\n";
+		if (!confirm_plate_type_before_print(q, PLATE_CURRENT_IDX))
+			return;
 		q->send_to_printer();
 	}
 }
@@ -15139,6 +15150,8 @@ void Plater::priv::on_action_export_to_sdcard_all(SimpleEvent&)
 {
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received export sliced file event\n";
+        if (!confirm_plate_type_before_print(q, PLATE_ALL_IDX))
+            return;
         q->send_to_printer(true);
     }
 }

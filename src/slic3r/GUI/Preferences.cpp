@@ -1,4 +1,5 @@
 #include "Preferences.hpp"
+#include "PlateTypeIndicator.hpp"
 #include "ToolbarCustomizeDialog.hpp"
 #include "slic3r/plugin/host/PluginPages.hpp"
 #include "CloudProvider.hpp"
@@ -2387,6 +2388,12 @@ void PreferencesDialog::add_rows_after(wxFlexGridSizer* g_sizer, const Ops::Pref
         auto item_modified_colour  = create_item_colour(_L("Changed setting color"),
             _L("The color of setting labels and values that differ from the preset."), "label_clr_modified", wxColour("#F1754E"));
         g_sizer->Add(item_modified_colour);
+    } else if (p.key == "plate_type_confirm_print") {
+        // Orca fork
+        auto item_plate_type_colors = create_item_button(_L("Plate type colors"), _L("Customize"), "",
+            _L("Choose the color each plate type is shown in on the bed and when confirming the plate."),
+            [this]() { show_plate_type_colors_dialog(this); });
+        g_sizer->Add(item_plate_type_colors);
     } else if (p.key == "enable_high_low_temp_mixed_printing") {
         auto item_customize_toolbar = create_item_button(_L("Toolbar"), _L("Customize"), "",
             _L("Choose which toolbar icons are shown and in what order."), [this]() { show_toolbar_customize_dialog(this); });

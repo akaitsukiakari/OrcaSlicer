@@ -36,6 +36,7 @@
 #include "libslic3r/MachineTopology.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/LocalesUtils.hpp"
+#include "PlateTypeIndicator.hpp"
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -4395,8 +4396,97 @@ void PartPlate::generate_plate_name_texture()
     register_model_for_picking(*canvas, m_plate_name_edit_icon, picking_id_component(6));
 }
 
+bool PartPlate::shown_plate_type(BedType& type) const
+{
+    if (!plate_type_indicator_enabled())
+        return false;
+    type = get_bed_type(true);
+    return type > btDefault && type < btCount;
+}
+
+// Orca fork: a see-through wash of the plate type's color over the plate, under its logo and grid.
+void PartPlate::render_plate_type_tint()
+{
+    BedType type;
+    if (!shown_plate_type(type) || !m_triangles.model.is_initialized())
+        return;
+    ColorRGBA color = plate_type_color(type);
+    color.a(m_selected ? 0.35f : 0.25f);
+    glsafe(::glDepthMask(GL_FALSE));
+    m_triangles.model.set_color(color);
+    m_triangles.model.render();
+    glsafe(::glDepthMask(GL_TRUE));
+}
+
+bool PartPlate::generate_plate_type_label(BedType type, const ColorRGBA& color)
+{
+    m_plate_type_label.reset();
+    m_plate_type_label_texture.reset();
+    m_plate_type_label_type  = type;
+    m_plate_type_label_color = color;
+
+    wxFont         font = Label::sysFont(wxGetApp().em_unit() * 5, true);
+    const wxColour foreground((unsigned char) (color.r() * 255.f + .5f), (unsigned char) (color.g() * 255.f + .5f),
+                              (unsigned char) (color.b() * 255.f + .5f));
+    if (!m_plate_type_label_texture.generate_from_text_string(into_u8(plate_type_name(type)), font, *wxBLACK, foreground))
+        return false;
+    const int tex_w = m_plate_type_label_texture.get_width(), tex_h = m_plate_type_label_texture.get_height();
+    const int text_w = m_plate_type_label_texture.m_original_width, text_h = m_plate_type_label_texture.m_original_height;
+    if (tex_w <= 0 || tex_h <= 0 || text_w <= 0 || text_h <= 0)
+        return false;
+
+    // The text sits in the top left corner of the texture. It is centered under the plate's front edge,
+    // 4.5% of the plate's depth high, and never wider than 90% of the plate.
+    const BoundingBoxf ext       = get_extents(m_shape);
+    double             mm_per_px = 0.045 * ext.size().y() / text_h;
+    mm_per_px                    = std::min(mm_per_px, 0.9 * ext.size().x() / text_w);
+    const double left            = ext.center().x() - 0.5 * mm_per_px * text_w;
+    const double top             = ext.min.y() - 3.0;
+    const double right           = left + mm_per_px * tex_w;
+    const double bottom          = top - mm_per_px * tex_h;
+
+    ExPolygon poly;
+    poly.contour.append({scale_(left), scale_(bottom)});
+    poly.contour.append({scale_(right), scale_(bottom)});
+    poly.contour.append({scale_(right), scale_(top)});
+    poly.contour.append({scale_(left), scale_(top)});
+    return init_model_from_poly(m_plate_type_label, poly, GROUND_Z);
+}
+
+void PartPlate::render_plate_type_label()
+{
+    BedType type;
+    if (!shown_plate_type(type))
+        return;
+    const ColorRGBA color = plate_type_color(type);
+    if (!m_plate_type_label.is_initialized() || type != m_plate_type_label_type || color != m_plate_type_label_color)
+        if (!generate_plate_type_label(type, color))
+            return;
+
+    GLShaderProgram* shader = wxGetApp().get_shader("printbed");
+    if (shader == nullptr)
+        return;
+    shader->start_using();
+    const Camera& camera = wxGetApp().plater()->get_camera();
+    shader->set_uniform("view_model_matrix", camera.get_view_matrix());
+    shader->set_uniform("projection_matrix", camera.get_projection_matrix());
+    shader->set_uniform("transparent_background", 0);
+    shader->set_uniform("svg_source", 0);
+    glsafe(::glDepthMask(GL_FALSE));
+    glsafe(::glEnable(GL_BLEND));
+    glsafe(::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+    render_icon_texture(m_plate_type_label, m_plate_type_label_texture);
+    glsafe(::glDisable(GL_BLEND));
+    glsafe(::glDepthMask(GL_TRUE));
+    shader->stop_using();
+}
+
 void PartPlate::invalidate_plate_name_texture()
 {
+    // The plate type label is placed from the plate's shape too. Rebuilt at the next render, where the
+    // OpenGL context is current.
+    m_plate_type_label_type = btDefault;
+
 	m_plate_name_edit_icon.mesh_raycaster.reset();
 
 	auto canvas = (m_plater != nullptr) ? m_plater->get_view3D_canvas3D() : nullptr;
@@ -5413,6 +5503,8 @@ void PartPlate::render(const Transform3d& view_matrix, const Transform3d& projec
         if (!bottom) {
             // draw background
             render_background(force_background_color);
+            if (!hide_chrome && !force_background_color)
+                render_plate_type_tint();
 
             render_exclude_area(force_background_color);
             render_imex_zones(force_background_color);
@@ -5464,6 +5556,8 @@ void PartPlate::render(const Transform3d& view_matrix, const Transform3d& projec
         render_icons(bottom, only_body, hover_id);
         if (!force_background_color) {
             render_only_numbers(bottom);
+            if (!bottom)
+                render_plate_type_label();
         }
     }
 
