@@ -250,6 +250,10 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
 // toolhead_radius otherwise or when placed is empty.
 double compacted_tower_arrange_clearance(const ArrangePolygons& placed, const ArrangeParams& params, double toolhead_radius);
 
+// Orca: lets the items share a bed with one another and with the fixed items whatever they print
+// with: no rule about filaments with high and low temperatures or about one material per plate.
+void allow_any_materials_together(ArrangePolygons& items, ArrangePolygons& fixed, ArrangeParams& params);
+
 void update_selected_items_axis_align(ArrangePolygons& selected, const DynamicPrintConfig* print_cfg, const ArrangeParams& params);
 
 bool has_bed_exclusion_regions(const ArrangePolygons& polygons);

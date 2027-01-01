@@ -1139,6 +1139,8 @@ void ArrangeJob::process(Ctl &ctl)
 // The arranger packs greedily in one order, so an item it cannot place gets a new plate
 // even when another order fits everything. Try a few orders and keep the first that fits
 // the plate; when none does, leave the items that never fit where they were.
+// The rules about which filaments may share a plate do not apply: an item they refuse would stay
+// on this plate anyway, only unarranged.
 void ArrangeJob::arrange_keeping_on_plate(const Arranger &arrange)
 {
     const std::vector<std::function<double(const ArrangePolygon &)>> orders = { nullptr, item_area, item_longest_side };
@@ -1146,12 +1148,16 @@ void ArrangeJob::arrange_keeping_on_plate(const Arranger &arrange)
         return std::count_if(items.begin(), items.end(), [](const ArrangePolygon &ap) { return ap.bed_idx == 0; });
     };
 
+    ArrangePolygons            selected = m_selected, fixed = m_unselected;
+    arrangement::ArrangeParams p        = params;
+    arrangement::allow_any_materials_together(selected, fixed, p);
+
     ArrangePolygons best;
     for (const auto &key : orders) {
-        ArrangePolygons items = m_selected;
+        ArrangePolygons items = selected;
         if (key)
             order_items(items, key);
-        arrange(items, m_unselected, params);
+        arrange(items, fixed, p);
         if (best.empty() || on_plate(items) > on_plate(best))
             best = std::move(items);
         if (on_plate(best) == ptrdiff_t(best.size()) || params.stopcondition())
