@@ -386,6 +386,11 @@ void AppConfig::set_defaults()
 
     if (get("orbit_around_mouse").empty())
         set_bool("orbit_around_mouse", false);
+    // Orca fork: plate type tint and label on the bed, and the plate check before printing.
+    if (get("plate_type_indicator").empty())
+        set_bool("plate_type_indicator", true);
+    if (get("plate_type_confirm_print").empty())
+        set_bool("plate_type_confirm_print", true);
 
 #ifdef SLIC3R_CAD
     // Experimental parametric Design tab. Off by default: the tab is not created at all

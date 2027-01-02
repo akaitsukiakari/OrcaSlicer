@@ -239,6 +239,11 @@ private:
     GLTexture m_name_texture;
     wxCoord m_name_texture_width;
     wxCoord m_name_texture_height;
+    // Orca fork: the plate type's name under the front edge, in the type's color (see PlateTypeIndicator).
+    GLModel   m_plate_type_label;
+    GLTexture m_plate_type_label_texture;
+    BedType   m_plate_type_label_type{btDefault};
+    ColorRGBA m_plate_type_label_color;
 
     // Copies m_name to the Print; invalidates the G-code export if a G-code template uses {plate_name}.
     void sync_plate_name_to_print();
@@ -301,6 +306,11 @@ private:
     void render_only_numbers(bool bottom);
     void render_plate_name_texture();
     void invalidate_plate_name_texture();
+    // Orca fork: the plate type this plate is shown with, if the plate type indicator is on.
+    bool shown_plate_type(BedType& type) const;
+    void render_plate_type_tint();
+    bool generate_plate_type_label(BedType type, const ColorRGBA& color);
+    void render_plate_type_label();
     void register_raycasters_for_picking(GLCanvas3D& canvas);
     int picking_id_component(int idx) const;
 

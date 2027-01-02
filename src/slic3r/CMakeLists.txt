@@ -578,6 +578,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/PlateSettingsDialog.hpp
     GUI/PlateSummaryDialog.cpp
     GUI/PlateSummaryDialog.hpp
+    GUI/PlateTypeIndicator.cpp
+    GUI/PlateTypeIndicator.hpp
     GUI/PrebuildQueue.hpp
     GUI/Preferences.cpp
     GUI/Preferences.hpp
